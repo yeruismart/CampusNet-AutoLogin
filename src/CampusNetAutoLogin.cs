@@ -1,8 +1,10 @@
 // CampusNetAutoLogin — 成都信息工程大学校园网自动认证守护
-// Windows logon helper for the Ruijie ePortal + CAS username/password flow.
+// Version 1.1: single executable, first-run WinForms setup, selectable provider,
+// DPAPI-protected credentials and silent automatic reconnect.
 // SPDX-License-Identifier: MIT
 
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -12,11 +14,20 @@ using System.Net.Cache;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Web.Script.Serialization;
+using System.Windows.Forms;
+
+[assembly: AssemblyTitle("CampusNetAutoLogin")]
+[assembly: AssemblyProduct("CampusNetAutoLogin")]
+[assembly: AssemblyDescription("Windows 校园网自动认证：首次设置向导 + 静默自动重连")]
+[assembly: AssemblyCompany("CampusNetAutoLogin contributors")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 namespace CampusNetAutoLogin
 {
@@ -108,37 +119,273 @@ namespace CampusNetAutoLogin
         }
     }
 
+    internal sealed class ProviderOption
+    {
+        public string Value;
+        public string Name;
+        public ProviderOption(string value, string name)
+        {
+            Value = value ?? "";
+            Name = string.IsNullOrWhiteSpace(name) ? Value : name.Trim();
+        }
+        public override string ToString() { return Name; }
+    }
+
+    internal sealed class AppSettings
+    {
+        public string Service { get; set; }
+        public string ServiceName { get; set; }
+    }
+
+    internal static class AppPaths
+    {
+        private static string _dataDir;
+        public static string OverrideDataDir;
+
+        public static string ExePath
+        {
+            get { return Assembly.GetExecutingAssembly().Location; }
+        }
+        public static string ExeDirectory
+        {
+            get { return Path.GetDirectoryName(ExePath); }
+        }
+        public static string DataDir
+        {
+            get
+            {
+                if (_dataDir == null) _dataDir = ResolveDataDir();
+                return _dataDir;
+            }
+        }
+        public static string CredPath { get { return Path.Combine(DataDir, "credentials.dat"); } }
+        public static string SettingsPath { get { return Path.Combine(DataDir, "settings.json"); } }
+        public static string LogPath { get { return Path.Combine(DataDir, "campusnet.log"); } }
+
+        public static void ConfigureFromArgs(string[] args)
+        {
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (args[i] == "--data-dir" && i + 1 < args.Length)
+                {
+                    OverrideDataDir = Path.GetFullPath(args[i + 1]);
+                    _dataDir = null;
+                    i++;
+                }
+                else if (args[i].StartsWith("--data-dir=", StringComparison.OrdinalIgnoreCase))
+                {
+                    OverrideDataDir = Path.GetFullPath(args[i].Substring("--data-dir=".Length));
+                    _dataDir = null;
+                }
+            }
+        }
+
+        private static string ResolveDataDir()
+        {
+            if (!string.IsNullOrEmpty(OverrideDataDir)) return OverrideDataDir;
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string standard = string.IsNullOrEmpty(local) ? "" : Path.Combine(local, "CampusNetAutoLogin");
+            if (standard.Length > 0 && (File.Exists(Path.Combine(standard, "credentials.dat")) || File.Exists(Path.Combine(standard, "settings.json"))))
+                return standard;
+
+            // v1.0 stored its files beside the EXE; keep using that folder after an upgrade.
+            string legacy = ExeDirectory;
+            if (File.Exists(Path.Combine(legacy, "credentials.dat")) || File.Exists(Path.Combine(legacy, "settings.json")))
+                return legacy;
+            return standard.Length > 0 ? standard : ExeDirectory;
+        }
+    }
+
+    internal static class ConfigStore
+    {
+        private static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
+        private static readonly Encoding Utf8NoBom = new UTF8Encoding(false);
+
+        public static bool HasCredentials { get { return File.Exists(AppPaths.CredPath); } }
+
+        public static bool TryLoadCredentials(out string username, out string password)
+        {
+            username = ""; password = "";
+            try
+            {
+                if (!File.Exists(AppPaths.CredPath)) return false;
+                byte[] enc = File.ReadAllBytes(AppPaths.CredPath);
+                byte[] raw = ProtectedData.Unprotect(enc, null, DataProtectionScope.CurrentUser);
+                try
+                {
+                    string text = Encoding.UTF8.GetString(raw);
+                    var d = Json.Deserialize<Dictionary<string, object>>(text);
+                    if (d == null || !d.ContainsKey("username") || !d.ContainsKey("password")) return false;
+                    username = Convert.ToString(d["username"]);
+                    password = Convert.ToString(d["password"]);
+                    return !string.IsNullOrEmpty(username) && !string.IsNullOrEmpty(password);
+                }
+                finally { Array.Clear(raw, 0, raw.Length); }
+            }
+            catch { username = ""; password = ""; return false; }
+        }
+
+        public static void SaveCredentials(string username, string password)
+        {
+            if (string.IsNullOrWhiteSpace(username) || string.IsNullOrEmpty(password))
+                throw new ArgumentException("账号和密码不能为空");
+            var d = new Dictionary<string, object>();
+            d["username"] = username.Trim();
+            d["password"] = password;
+            string text = Json.Serialize(d);
+            byte[] raw = Encoding.UTF8.GetBytes(text);
+            byte[] blob = null;
+            try
+            {
+                blob = ProtectedData.Protect(raw, null, DataProtectionScope.CurrentUser);
+                WriteBytesAtomic(AppPaths.CredPath, blob);
+            }
+            finally
+            {
+                Array.Clear(raw, 0, raw.Length);
+                if (blob != null) Array.Clear(blob, 0, blob.Length);
+            }
+        }
+
+        // Returns null when setup has not written settings yet. Malformed settings throw.
+        public static AppSettings LoadSettings()
+        {
+            if (!File.Exists(AppPaths.SettingsPath)) return null;
+            string text = File.ReadAllText(AppPaths.SettingsPath, Utf8NoBom);
+            var d = Json.Deserialize<Dictionary<string, object>>(text);
+            if (d == null || !d.ContainsKey("service")) throw new InvalidDataException("settings.json 缺少 service 字段");
+            string service = Convert.ToString(d["service"]);
+            if (string.IsNullOrWhiteSpace(service)) throw new InvalidDataException("settings.json 的 service 字段为空");
+            string name = d.ContainsKey("serviceName") ? Convert.ToString(d["serviceName"]) : "";
+            var s = new AppSettings();
+            s.Service = service.Trim();
+            s.ServiceName = string.IsNullOrWhiteSpace(name) ? s.Service : name.Trim();
+            return s;
+        }
+
+        public static void SaveSettings(AppSettings settings)
+        {
+            if (settings == null || string.IsNullOrWhiteSpace(settings.Service)) throw new ArgumentException("必须指定运营商");
+            var d = new Dictionary<string, object>();
+            d["service"] = settings.Service.Trim();
+            d["serviceName"] = string.IsNullOrWhiteSpace(settings.ServiceName) ? settings.Service.Trim() : settings.ServiceName.Trim();
+            byte[] bytes = Utf8NoBom.GetBytes(Json.Serialize(d));
+            WriteBytesAtomic(AppPaths.SettingsPath, bytes);
+        }
+
+        private static void WriteBytesAtomic(string path, byte[] bytes)
+        {
+            Directory.CreateDirectory(AppPaths.DataDir);
+            string temp = path + ".tmp";
+            File.WriteAllBytes(temp, bytes);
+            try
+            {
+                if (File.Exists(path)) File.Replace(temp, path, null);
+                else File.Move(temp, path);
+            }
+            catch
+            {
+                try { if (File.Exists(path)) File.Delete(path); } catch { }
+                File.Move(temp, path);
+            }
+        }
+    }
+
+    internal static class StartupManager
+    {
+        private const string LinkName = "CampusNetAutoLogin.lnk";
+
+        private static string LinkPath
+        {
+            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), LinkName); }
+        }
+
+        public static bool IsEnabled() { try { return File.Exists(LinkPath); } catch { return false; } }
+
+        public static void Enable()
+        {
+            string dir = Environment.GetFolderPath(Environment.SpecialFolder.Startup);
+            if (string.IsNullOrEmpty(dir)) throw new Exception("无法定位当前用户的启动文件夹");
+            Directory.CreateDirectory(dir);
+            Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+            if (shellType == null) throw new Exception("WScript.Shell 不可用");
+            object shell = null;
+            object shortcut = null;
+            try
+            {
+                shell = Activator.CreateInstance(shellType);
+                shortcut = shellType.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { LinkPath });
+                if (shortcut == null) throw new Exception("无法创建启动快捷方式");
+                Type st = shortcut.GetType();
+                st.InvokeMember("TargetPath", BindingFlags.SetProperty, null, shortcut, new object[] { AppPaths.ExePath });
+                st.InvokeMember("Arguments", BindingFlags.SetProperty, null, shortcut, new object[] { DaemonArguments() });
+                st.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, shortcut, new object[] { AppPaths.ExeDirectory });
+                st.InvokeMember("WindowStyle", BindingFlags.SetProperty, null, shortcut, new object[] { 7 });
+                st.InvokeMember("Description", BindingFlags.SetProperty, null, shortcut, new object[] { "CampusNetAutoLogin - 校园网后台自动认证" });
+                st.InvokeMember("IconLocation", BindingFlags.SetProperty, null, shortcut, new object[] { AppPaths.ExePath + ",0" });
+                st.InvokeMember("Save", BindingFlags.InvokeMethod, null, shortcut, null);
+                if (!File.Exists(LinkPath)) throw new Exception("启动快捷方式没有写入磁盘");
+            }
+            finally
+            {
+                if (shortcut != null) { try { Marshal.FinalReleaseComObject(shortcut); } catch { } }
+                if (shell != null) { try { Marshal.FinalReleaseComObject(shell); } catch { } }
+            }
+        }
+
+        public static void Disable()
+        {
+            if (File.Exists(LinkPath)) File.Delete(LinkPath);
+        }
+
+        internal static string DaemonArguments()
+        {
+            string args = "--daemon";
+            if (!string.IsNullOrEmpty(AppPaths.OverrideDataDir))
+                args += " --data-dir \"" + AppPaths.OverrideDataDir.Replace("\"", "") + "\"";
+            return args;
+        }
+    }
+
     internal static class Program
     {
-        private const string AppVersion = "1.0.0";
+        internal const string AppVersion = "1.1.0";
         private const string Portal = PortalSession.Portal;
         private const string ConnectivityUrl = "http://www.msftconnecttest.com/connecttest.txt";
         private const string ConnectivityText = "Microsoft Connect Test";
         private const string FlowKey = "portal_auth";
+        internal const string DaemonMutexName = "Local\\CampusNetAutoLogin";
+        private const string ShutdownEventName = "Local\\CampusNetAutoLogin.Shutdown";
+        private const string UiMutexName = "Local\\CampusNetAutoLogin.UI";
         private static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
-        private static readonly string BaseDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
-        private static readonly string CredPath = Path.Combine(BaseDir, "credentials.dat");
-        private static readonly string LogPath = Path.Combine(BaseDir, "campusnet.log");
         private static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(false);
 
-        private static void Log(string message)
+        private sealed class LoginFailureException : Exception
+        {
+            public LoginFailureException(string message) : base(message) { }
+            public LoginFailureException(string message, Exception inner) : base(message, inner) { }
+        }
+
+        internal static void Log(string message)
         {
             try
             {
-                if (File.Exists(LogPath) && new FileInfo(LogPath).Length > 2 * 1024 * 1024)
+                string path = AppPaths.LogPath;
+                Directory.CreateDirectory(AppPaths.DataDir);
+                if (File.Exists(path) && new FileInfo(path).Length > 2 * 1024 * 1024)
                 {
-                    string old = LogPath + ".old";
+                    string old = path + ".old";
                     if (File.Exists(old)) File.Delete(old);
-                    File.Move(LogPath, old);
+                    File.Move(path, old);
                 }
-                File.AppendAllText(LogPath,
+                File.AppendAllText(path,
                     DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + "  " + message + "\r\n",
                     Utf8NoBom);
             }
             catch { }
         }
 
-        private static bool IsInternetAvailable()
+        internal static bool IsInternetAvailable()
         {
             try
             {
@@ -148,35 +395,16 @@ namespace CampusNetAutoLogin
                 req.Timeout = 5000;
                 req.ReadWriteTimeout = 5000;
                 req.Proxy = null;
-                req.UserAgent = "CampusNetAutoLogin/1.0";
+                req.UserAgent = "CampusNetAutoLogin/" + AppVersion;
                 req.CachePolicy = new RequestCachePolicy(RequestCacheLevel.NoCacheNoStore);
                 using (var resp = (HttpWebResponse)req.GetResponse())
                 {
                     if ((int)resp.StatusCode != 200) return false;
-                    using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8)) return sr.ReadToEnd().IndexOf(ConnectivityText, StringComparison.Ordinal) >= 0;
+                    using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                        return sr.ReadToEnd().IndexOf(ConnectivityText, StringComparison.Ordinal) >= 0;
                 }
             }
             catch { return false; }
-        }
-
-        private static bool LoadCredentials(out string username, out string password)
-        {
-            username = ""; password = "";
-            try
-            {
-                byte[] enc = File.ReadAllBytes(CredPath);
-                byte[] raw = ProtectedData.Unprotect(enc, null, DataProtectionScope.CurrentUser);
-                string text = Encoding.UTF8.GetString(raw);
-                Array.Clear(raw, 0, raw.Length);
-                var d = Json.Deserialize<Dictionary<string, object>>(text);
-                username = Convert.ToString(d["username"]);
-                password = Convert.ToString(d["password"]);
-                return !string.IsNullOrEmpty(username) && !string.IsNullOrEmpty(password);
-            }
-            catch
-            {
-                return false;
-            }
         }
 
         private static string GetLocalPortalIp()
@@ -207,10 +435,7 @@ namespace CampusNetAutoLogin
             return null;
         }
 
-        private static string UrlDecode(string s)
-        {
-            return Uri.UnescapeDataString(s.Replace('+', ' '));
-        }
+        private static string UrlDecode(string s) { return Uri.UnescapeDataString(s.Replace('+', ' ')); }
 
         private static string QueryValue(Uri uri, string key)
         {
@@ -276,185 +501,273 @@ namespace CampusNetAutoLogin
             return Json.Deserialize<Dictionary<string, object>>(body);
         }
 
-        private static bool TryLoginOnce(bool probeOnly = false)
+        private static string DictString(Dictionary<string, object> d, string key)
+        {
+            if (d == null || !d.ContainsKey(key) || d[key] == null) return "";
+            return Convert.ToString(d[key], CultureInfo.InvariantCulture);
+        }
+
+        private static List<ProviderOption> ParseServiceOptions(Dictionary<string, object> servicesJson)
+        {
+            if (servicesJson == null) throw new LoginFailureException("门户没有返回运营商列表");
+            string code = DictString(servicesJson, "code");
+            if (code != "200") throw new LoginFailureException("读取运营商失败，门户返回 code " + (code.Length == 0 ? "?" : code));
+            if (!servicesJson.ContainsKey("data")) throw new LoginFailureException("门户的运营商列表缺少 data 字段");
+            IEnumerable arr = servicesJson["data"] as IEnumerable;
+            if (arr == null)
+            {
+                object raw = servicesJson["data"];
+                throw new LoginFailureException("门户的运营商列表格式异常（" + (raw == null ? "null" : raw.GetType().Name) + "）");
+            }
+            var list = new List<ProviderOption>();
+            foreach (object item in arr)
+            {
+                Dictionary<string, object> d = AsDict(item);
+                if (d == null) continue;
+                string key = DictString(d, "key").Trim();
+                string value = DictString(d, "value").Trim();
+                if (value.Length == 0) continue;
+                bool duplicate = false;
+                foreach (ProviderOption old in list)
+                    if (string.Equals(old.Value, value, StringComparison.OrdinalIgnoreCase)) { duplicate = true; break; }
+                if (!duplicate) list.Add(new ProviderOption(value, key));
+            }
+            if (list.Count == 0) throw new LoginFailureException("门户没有返回可选的运营商");
+            return list;
+        }
+
+        private static string DescribeOptions(List<ProviderOption> options)
+        {
+            var sb = new StringBuilder();
+            foreach (ProviderOption o in options)
+            {
+                if (sb.Length > 0) sb.Append(", ");
+                sb.Append(o.Name).Append(" (").Append(o.Value).Append(")");
+            }
+            return sb.ToString();
+        }
+
+        // A portal login flow from a fresh browser-like session through the provider list.
+        // Prepare() leaves the flow at serviceSelection; Complete() chooses the selected
+        // provider and verifies real Internet access.  Set up a new flow for each attempt.
+        internal sealed class LoginFlow : IDisposable
+        {
+            private PortalSession _ps = new PortalSession();
+            private string _mainUri = "";
+            private string _ticketUrl = "";
+            private string _casUrl = "";
+            internal List<ProviderOption> Options { get; private set; }
+            private bool _completed;
+
+            public List<ProviderOption> Prepare(string username, string password)
+            {
+                try { return PrepareCore(username, password); }
+                catch (LoginFailureException) { throw; }
+                catch (Exception ex) { throw new LoginFailureException("连接校园网门户时出错：" + ex.Message, ex); }
+            }
+
+            private List<ProviderOption> PrepareCore(string username, string password)
+            {
+                if (_completed) throw new LoginFailureException("这次认证会话已经完成，请重新读取运营商");
+                if (string.IsNullOrWhiteSpace(username) || string.IsNullOrEmpty(password))
+                    throw new LoginFailureException("账号和密码不能为空");
+                string localIp = GetLocalPortalIp();
+                if (string.IsNullOrEmpty(localIp)) throw new LoginFailureException("无法确定本机在校园网内的 IPv4 地址");
+                string indexUrl = Portal + "/eportal/index.jsp?wlanuserip=" + Uri.EscapeDataString(localIp);
+                HttpResult index = _ps.Get(indexUrl, null);
+                if (index.Status != 302 || string.IsNullOrEmpty(index.Location))
+                    throw new LoginFailureException("ePortal 入口返回 HTTP " + index.Status + "（未获取到认证会话）；请确认当前连接的是校园网");
+                var mainUri = new Uri(new Uri(Portal), index.Location);
+                _ps.SessionId = QueryValue(mainUri, "sessionId");
+                _ps.UserIp = QueryValue(mainUri, "userIp");
+                _ps.NasIp = QueryValue(mainUri, "nasIp");
+                _ps.CustomPageId = QueryValue(mainUri, "customPageId");
+                if (string.IsNullOrEmpty(_ps.SessionId) || string.IsNullOrEmpty(_ps.UserIp) || string.IsNullOrEmpty(_ps.NasIp) || string.IsNullOrEmpty(_ps.CustomPageId))
+                    throw new LoginFailureException("校园网门户下发的会话参数不完整");
+                _mainUri = mainUri.AbsoluteUri;
+
+                HttpResult main = _ps.Get(_mainUri, indexUrl);
+                if (main.Status != 200) throw new LoginFailureException("校园网门户首页返回 HTTP " + main.Status);
+
+                string payload = Json.Serialize(new Dictionary<string, object> { { "sessionId", _ps.SessionId }, { "flowKey", FlowKey } });
+                HttpResult node = _ps.PostJson("/eportal/workFlow/getCurrentNode", payload, _mainUri);
+                if (node.Status != 200) throw new LoginFailureException("读取认证流程返回 HTTP " + node.Status);
+                Dictionary<string, object> nodeJson = ParseJson(node.Body);
+                if (DictString(nodeJson, "code") != "200") throw new LoginFailureException("读取认证流程失败，门户返回 code " + DictString(nodeJson, "code"));
+                string nodePath = DictString(AsDict(nodeJson["data"]), "currentNodePath");
+                if (!string.Equals(nodePath, "authenticate", StringComparison.OrdinalIgnoreCase))
+                    throw new LoginFailureException("认证流程当前节点为“" + nodePath + "”，不是预期的登录页");
+
+                string casUrl = Portal + "/cas-sso/login?flowSessionId=" + Uri.EscapeDataString(_ps.SessionId)
+                    + "&customPageId=" + Uri.EscapeDataString(_ps.CustomPageId)
+                    + "&preview=false&appType=normal&language=zh-CN&timer=" + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture)
+                    + "&nasIp=" + Uri.EscapeDataString(_ps.NasIp)
+                    + "&userIp=" + Uri.EscapeDataString(_ps.UserIp)
+                    + "&accept-language=zh-CN";
+                HttpResult cas = _ps.Get(casUrl, _mainUri);
+                if (cas.Status != 200) throw new LoginFailureException("打开统一认证页失败（HTTP " + cas.Status + "）");
+                string croypto = FindById(cas.Body, "login-croypto");
+                string flowkey = FindById(cas.Body, "login-page-flowkey");
+                string captchaUrl = FindById(cas.Body, "captcha-url");
+                if (string.IsNullOrEmpty(croypto) || string.IsNullOrEmpty(flowkey))
+                {
+                    string serverError = ExtractError(cas.Body);
+                    throw new LoginFailureException("统一认证页缺少登录字段" + (serverError.Length > 0 ? "：" + serverError : ""));
+                }
+                if (!string.IsNullOrEmpty(captchaUrl))
+                    throw new LoginFailureException("校园网门户要求图形验证码，当前无法自动处理；请先在浏览器中完成认证");
+                _casUrl = casUrl;
+
+                string encPassword = AesEncrypt(password, croypto);
+                string encCaptcha = AesEncrypt("{}", croypto);
+                StringBuilder form = new StringBuilder();
+                AddForm(form, "username", username.Trim());
+                AddForm(form, "password", encPassword);
+                AddForm(form, "captcha_payload", encCaptcha);
+                AddForm(form, "croypto", croypto);
+                AddForm(form, "type", "UsernamePassword");
+                AddForm(form, "_eventId", "submit");
+                AddForm(form, "geolocation", "");
+                AddForm(form, "execution", flowkey);
+                AddForm(form, "captcha_code", "");
+                HttpResult login = _ps.PostForm(casUrl, form.ToString(), casUrl);
+                if (login.Status != 302 || string.IsNullOrEmpty(login.Location) || login.Location.IndexOf("ticket=", StringComparison.Ordinal) < 0)
+                {
+                    string em = ExtractError(login.Body);
+                    throw new LoginFailureException("统一认证未通过（HTTP " + login.Status + "）" + (em.Length > 0 ? "：" + em : "；请检查账号和密码"));
+                }
+
+                string ticketUrl = new Uri(new Uri(Portal), login.Location).AbsoluteUri;
+                HttpResult ticket = _ps.Get(ticketUrl, casUrl);
+                if (ticket.Status != 200) throw new LoginFailureException("加载认证成功页返回 HTTP " + ticket.Status);
+                _ticketUrl = ticketUrl;
+
+                HttpResult node2 = _ps.PostJson("/eportal/workFlow/getCurrentNode", payload, ticketUrl);
+                if (node2.Status != 200) throw new LoginFailureException("进入运营商选择失败（HTTP " + node2.Status + "）");
+                Dictionary<string, object> node2Json = ParseJson(node2.Body);
+                if (DictString(node2Json, "code") != "200") throw new LoginFailureException("进入运营商选择失败，门户返回 code " + DictString(node2Json, "code"));
+                string node2Path = DictString(AsDict(node2Json["data"]), "currentNodePath");
+                if (!string.Equals(node2Path, "serviceSelection", StringComparison.OrdinalIgnoreCase))
+                    throw new LoginFailureException("认证已完成，但门户进入的节点是“" + node2Path + "”，预期是运营商选择");
+
+                Thread.Sleep(200);
+                string sidPayload = Json.Serialize(new Dictionary<string, object> { { "sessionId", _ps.SessionId } });
+                HttpResult services = _ps.PostJson("/eportal/network/serviceSelection", sidPayload, _mainUri);
+                if (services.Status != 200) throw new LoginFailureException("读取运营商列表返回 HTTP " + services.Status);
+                Options = ParseServiceOptions(ParseJson(services.Body));
+                return Options;
+            }
+
+            public void Complete(string serviceValue)
+            {
+                if (Options == null) throw new LoginFailureException("请先验证账号并读取运营商列表");
+                if (_completed) throw new LoginFailureException("这次认证会话已经完成");
+                try { CompleteCore(serviceValue); }
+                catch (LoginFailureException) { throw; }
+                catch (Exception ex) { throw new LoginFailureException("提交运营商认证时出错：" + ex.Message, ex); }
+            }
+
+            private void CompleteCore(string serviceValue)
+            {
+                ProviderOption chosen = null;
+                foreach (ProviderOption o in Options)
+                    if (string.Equals(o.Value, serviceValue, StringComparison.OrdinalIgnoreCase)) { chosen = o; break; }
+                if (chosen == null) throw new LoginFailureException("所选运营商不在门户本次返回的列表中，请重新读取运营商列表");
+                string slPayload = Json.Serialize(new Dictionary<string, object> { { "sessionId", _ps.SessionId }, { "service", chosen.Value } });
+                HttpResult sl = _ps.PostJson("/eportal/network/serviceLogin", slPayload, _mainUri);
+                if (sl.Status != 200) throw new LoginFailureException("提交运营商认证返回 HTTP " + sl.Status);
+                Dictionary<string, object> slJson = ParseJson(sl.Body);
+                if (DictString(slJson, "code") != "200") throw new LoginFailureException("提交运营商认证失败，门户返回 code " + DictString(slJson, "code"));
+                Dictionary<string, object> slData = null;
+                if (slJson.ContainsKey("data")) slData = AsDict(slJson["data"]);
+                string authResult = DictString(slData, "authResult");
+                if (!string.Equals(authResult, "success", StringComparison.OrdinalIgnoreCase))
+                {
+                    string authMessage = DictString(slData, "authMessage");
+                    throw new LoginFailureException("运营商认证未成功：" + (authResult.Length == 0 ? "门户未返回成功状态" : authResult) + (authMessage.Length == 0 ? "" : " / " + authMessage));
+                }
+                for (int i = 0; i < 5; i++)
+                {
+                    if (IsInternetAvailable()) { _completed = true; return; }
+                    Thread.Sleep(1000);
+                }
+                throw new LoginFailureException("认证请求已被接受，但互联网仍未通过验证（可能是运营商账户问题或切换延迟）");
+            }
+
+            public void Dispose()
+            {
+                if (_ps != null)
+                {
+                    try { _ps.Dispose(); } catch { }
+                    _ps = null;
+                }
+            }
+        }
+
+        private static bool TryLoginOnce(string service, string serviceName, bool probeOnly)
         {
             string username = "";
             string password = "";
             try
             {
-                if (!LoadCredentials(out username, out password))
+                if (!ConfigStore.TryLoadCredentials(out username, out password))
                 {
-                    Log("login skipped: credentials.dat missing or unreadable (run Install.ps1 to configure)");
+                    Log("login skipped: credentials.dat missing or unreadable (open CampusNetAutoLogin.exe to run setup)");
                     return false;
                 }
-                string localIp = GetLocalPortalIp();
-                if (string.IsNullOrEmpty(localIp))
+                using (var flow = new LoginFlow())
                 {
-                    Log("login failed: no usable local IPv4 address");
-                    return false;
-                }
-                using (var ps = new PortalSession())
-                {
-                    string indexUrl = Portal + "/eportal/index.jsp?wlanuserip=" + Uri.EscapeDataString(localIp);
-                    HttpResult index = ps.Get(indexUrl, null);
-                    if (index.Status != 302 || string.IsNullOrEmpty(index.Location))
-                    {
-                        Log("login: eportal index unexpected HTTP " + index.Status);
-                        return false;
-                    }
-                    var mainUri = new Uri(new Uri(Portal), index.Location);
-                    ps.SessionId = QueryValue(mainUri, "sessionId");
-                    ps.UserIp = QueryValue(mainUri, "userIp");
-                    ps.NasIp = QueryValue(mainUri, "nasIp");
-                    ps.CustomPageId = QueryValue(mainUri, "customPageId");
-                    if (string.IsNullOrEmpty(ps.SessionId) || string.IsNullOrEmpty(ps.UserIp) || string.IsNullOrEmpty(ps.NasIp) || string.IsNullOrEmpty(ps.CustomPageId))
-                    {
-                        Log("login: portal session parameters missing");
-                        return false;
-                    }
-
-                    HttpResult main = ps.Get(mainUri.AbsoluteUri, indexUrl);
-                    if (main.Status != 200) Log("login: portal main HTTP " + main.Status);
-
-                    string payload = Json.Serialize(new Dictionary<string, object> { { "sessionId", ps.SessionId }, { "flowKey", FlowKey } });
-                    HttpResult node = ps.PostJson("/eportal/workFlow/getCurrentNode", payload, mainUri.AbsoluteUri);
-                    if (node.Status != 200) { Log("login: getCurrentNode HTTP " + node.Status); return false; }
-                    Dictionary<string, object> nodeJson = ParseJson(node.Body);
-                    if (Convert.ToInt32(nodeJson["code"]) != 200) { Log("login: getCurrentNode code " + Convert.ToString(nodeJson["code"])); return false; }
-                    Dictionary<string, object> nodeData = AsDict(nodeJson["data"]);
-                    string nodePath = nodeData != null && nodeData.ContainsKey("currentNodePath") ? Convert.ToString(nodeData["currentNodePath"]) : "";
-                    if (!string.Equals(nodePath, "authenticate", StringComparison.OrdinalIgnoreCase))
-                    {
-                        Log("login: expected authenticate node but got '" + nodePath + "'");
-                        return false;
-                    }
-
-                    string casUrl = Portal + "/cas-sso/login?flowSessionId=" + Uri.EscapeDataString(ps.SessionId)
-                        + "&customPageId=" + Uri.EscapeDataString(ps.CustomPageId)
-                        + "&preview=false&appType=normal&language=zh-CN&timer=" + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture)
-                        + "&nasIp=" + Uri.EscapeDataString(ps.NasIp)
-                        + "&userIp=" + Uri.EscapeDataString(ps.UserIp)
-                        + "&accept-language=zh-CN";
-                    HttpResult cas = ps.Get(casUrl, mainUri.AbsoluteUri);
-                    if (cas.Status != 200) { Log("login: CAS page HTTP " + cas.Status); return false; }
-                    string croypto = FindById(cas.Body, "login-croypto");
-                    string flowkey = FindById(cas.Body, "login-page-flowkey");
-                    string captchaUrl = FindById(cas.Body, "captcha-url");
-                    if (string.IsNullOrEmpty(croypto) || string.IsNullOrEmpty(flowkey))
-                    {
-                        Log("login: CAS page missing login fields" + (ExtractError(cas.Body).Length > 0 ? " (" + ExtractError(cas.Body) + ")" : ""));
-                        return false;
-                    }
-                    if (!string.IsNullOrEmpty(captchaUrl))
-                    {
-                        Log("login paused: CAS page is requesting a captcha");
-                        return false;
-                    }
-
-                    string encPassword = AesEncrypt(password, croypto);
-                    string encCaptcha = AesEncrypt("{}", croypto);
-                    StringBuilder form = new StringBuilder();
-                    AddForm(form, "username", username);
-                    AddForm(form, "password", encPassword);
-                    AddForm(form, "captcha_payload", encCaptcha);
-                    AddForm(form, "croypto", croypto);
-                    AddForm(form, "type", "UsernamePassword");
-                    AddForm(form, "_eventId", "submit");
-                    AddForm(form, "geolocation", "");
-                    AddForm(form, "execution", flowkey);
-                    AddForm(form, "captcha_code", "");
-                    HttpResult login = ps.PostForm(casUrl, form.ToString(), casUrl);
-                    if (login.Status != 302 || string.IsNullOrEmpty(login.Location) || login.Location.IndexOf("ticket=", StringComparison.Ordinal) < 0)
-                    {
-                        string em = ExtractError(login.Body);
-                        Log("login: CAS POST unexpected HTTP " + login.Status + (em.Length > 0 ? " (" + em + ")" : ""));
-                        return false;
-                    }
-
-                    string ticketUrl = login.Location.StartsWith("/") ? Portal + login.Location : login.Location;
-                    HttpResult ticket = ps.Get(ticketUrl, casUrl);
-                    if (ticket.Status != 200) { Log("login: auth-success page HTTP " + ticket.Status); return false; }
-
-                    HttpResult node2 = ps.PostJson("/eportal/workFlow/getCurrentNode", payload, ticketUrl);
-                    if (node2.Status != 200) { Log("login: post-CAS getCurrentNode HTTP " + node2.Status); return false; }
-                    Dictionary<string, object> node2Json = ParseJson(node2.Body);
-                    if (Convert.ToInt32(node2Json["code"]) != 200) { Log("login: post-CAS getCurrentNode code " + Convert.ToString(node2Json["code"])); return false; }
-                    Dictionary<string, object> node2Data = AsDict(node2Json["data"]);
-                    string node2Path = node2Data != null && node2Data.ContainsKey("currentNodePath") ? Convert.ToString(node2Data["currentNodePath"]) : "";
-                    if (!string.Equals(node2Path, "serviceSelection", StringComparison.OrdinalIgnoreCase))
-                    {
-                        Log("login: expected serviceSelection node but got '" + node2Path + "'");
-                        return false;
-                    }
-                    Thread.Sleep(200);
-                    if (probeOnly) Log("probe: node2=serviceSelection");
-
-                    string sidPayload = Json.Serialize(new Dictionary<string, object> { { "sessionId", ps.SessionId } });
-                    HttpResult services = ps.PostJson("/eportal/network/serviceSelection", sidPayload, mainUri.AbsoluteUri);
-                    if (services.Status != 200) { Log("login: serviceSelection HTTP " + services.Status); return false; }
-                    Dictionary<string, object> servicesJson = ParseJson(services.Body);
-                    if (Convert.ToInt32(servicesJson["code"]) != 200) { Log("login: serviceSelection code " + Convert.ToString(servicesJson["code"])); return false; }
-                    object rawData = servicesJson["data"];
-                    var arr = rawData as System.Collections.IEnumerable;
-                    if (arr == null)
-                    {
-                        Log("login: serviceSelection data unexpected type " + (rawData == null ? "null" : rawData.GetType().FullName));
-                        return false;
-                    }
-                    string service = null;
-                    int optionCount = 0;
-                    foreach (object item in arr)
-                    {
-                        optionCount++;
-                        var d = AsDict(item);
-                        if (d == null) continue;
-                        string k = Convert.ToString(d["key"]);
-                        string v = Convert.ToString(d["value"]);
-                        if (string.Equals(v, "ctcc", StringComparison.OrdinalIgnoreCase) || k.Contains("电信")) { service = v; break; }
-                    }
-                    if (string.IsNullOrEmpty(service)) { Log("login: telecom (ctcc) option not offered (optionCount=" + optionCount.ToString(CultureInfo.InvariantCulture) + ")"); return false; }
+                    List<ProviderOption> options = flow.Prepare(username, password);
+                    Log("login: portal offered " + DescribeOptions(options));
                     if (probeOnly)
                     {
-                        Log("probe: telecom option available; stopping before serviceLogin");
+                        Log("probe: stopped at serviceSelection; serviceLogin was NOT called");
                         return false;
                     }
-                    string slPayload = Json.Serialize(new Dictionary<string, object> { { "sessionId", ps.SessionId }, { "service", service } });
-                    HttpResult sl = ps.PostJson("/eportal/network/serviceLogin", slPayload, mainUri.AbsoluteUri);
-                    if (sl.Status != 200) { Log("login: serviceLogin HTTP " + sl.Status); return false; }
-                    Dictionary<string, object> slJson = ParseJson(sl.Body);
-                    if (Convert.ToInt32(slJson["code"]) != 200) { Log("login: serviceLogin code " + Convert.ToString(slJson["code"])); return false; }
-                    Dictionary<string, object> slData = AsDict(slJson["data"]);
-                    string authResult = slData != null && slData.ContainsKey("authResult") ? Convert.ToString(slData["authResult"]) : "";
-                    if (!string.Equals(authResult, "success", StringComparison.OrdinalIgnoreCase))
+                    ProviderOption chosen = null;
+                    foreach (ProviderOption o in options)
+                        if (string.Equals(o.Value, service, StringComparison.OrdinalIgnoreCase)) { chosen = o; break; }
+                    if (chosen == null)
                     {
-                        string am = slData != null && slData.ContainsKey("authMessage") ? Convert.ToString(slData["authMessage"]) : "";
-                        Log("login: serviceLogin did not succeed: " + authResult + (string.IsNullOrEmpty(am) ? "" : " / " + am));
+                        Log("login failed: configured provider " + service + " is not offered; available: " + DescribeOptions(options));
                         return false;
                     }
-
-                    for (int i = 0; i < 5; i++)
-                    {
-                        if (IsInternetAvailable())
-                        {
-                            Log("login success: CAS + telecom (ctcc) + internet verified");
-                            return true;
-                        }
-                        Thread.Sleep(1000);
-                    }
-                    Log("login: serviceLogin returned success but internet is not verified yet");
-                    return false;
+                    flow.Complete(chosen.Value);
+                    Log("login success: " + chosen.Name + " (" + chosen.Value + ") + internet verified");
+                    return true;
                 }
             }
-            catch (Exception ex)
-            {
-                Log("login exception: " + ex.GetType().Name + ": " + ex.Message);
-                return false;
-            }
+            catch (LoginFailureException ex) { Log("login failed: " + ex.Message); return false; }
+            catch (Exception ex) { Log("login failed: " + ex.GetType().Name + ": " + ex.Message); return false; }
         }
 
-        private static void Run()
+        private static int RunDaemon(EventWaitHandle stop)
         {
-            Log("startup: pid=" + Process.GetCurrentProcess().Id + " version=" + AppVersion);
+            Log("startup: pid=" + Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture) + " version=" + AppVersion);
+            AppSettings config = null;
+            try { config = ConfigStore.LoadSettings(); }
+            catch (Exception ex) { Log("settings invalid: " + ex.Message); return 1; }
+            if (config == null)
+            {
+                if (!File.Exists(AppPaths.SettingsPath) && ConfigStore.HasCredentials)
+                {
+                    config = new AppSettings();
+                    config.Service = "ctcc";
+                    config.ServiceName = "电信";
+                    Log("settings: missing; using compatibility default ctcc from v1.0 (open the EXE to choose a provider)");
+                }
+                else
+                {
+                    Log("daemon not configured: run CampusNetAutoLogin.exe to complete setup");
+                    return 0;
+                }
+            }
+            if (!ConfigStore.HasCredentials)
+            {
+                Log("daemon not configured: credentials.dat missing; run CampusNetAutoLogin.exe to complete setup");
+                return 0;
+            }
+            Log("daemon config: service=" + config.Service + " (" + config.ServiceName + ")");
             bool knownOnline = false;
             bool first = true;
             int backoffSeconds = 10;
@@ -463,12 +776,14 @@ namespace CampusNetAutoLogin
             {
                 try
                 {
+                    if (stop.WaitOne(0)) break;
                     bool internet = IsInternetAvailable();
                     if (!internet)
                     {
-                        Thread.Sleep(2000);
+                        if (stop.WaitOne(2000)) break;
                         internet = IsInternetAvailable();
                     }
+                    if (stop.WaitOne(0)) break;
                     if (internet)
                     {
                         if (!knownOnline) Log(first ? "startup: internet already online" : "state: internet online");
@@ -477,73 +792,253 @@ namespace CampusNetAutoLogin
                         backoffSeconds = 10;
                         onlineChecks++;
                         if (onlineChecks >= 60) { Log("heartbeat: internet online"); onlineChecks = 0; }
-                        Thread.Sleep(30000);
+                        if (stop.WaitOne(30000)) break;
                         continue;
                     }
-
                     if (!NetworkInterface.GetIsNetworkAvailable())
                     {
                         if (knownOnline || first) Log("network interface unavailable; waiting");
                         knownOnline = false;
                         first = false;
                         onlineChecks = 0;
-                        Thread.Sleep(10000);
+                        if (stop.WaitOne(10000)) break;
                         continue;
                     }
-
                     if (knownOnline) Log("offline detected: trying automatic login");
                     else if (first) Log("startup: internet offline, trying automatic login");
                     knownOnline = false;
                     first = false;
                     onlineChecks = 0;
-                    bool ok = TryLoginOnce();
+                    bool ok = TryLoginOnce(config.Service, config.ServiceName, false);
+                    if (stop.WaitOne(0)) break;
                     if (ok)
                     {
                         knownOnline = true;
                         backoffSeconds = 10;
-                        Thread.Sleep(30000);
+                        if (stop.WaitOne(30000)) break;
                     }
                     else
                     {
                         Log("retry in " + backoffSeconds.ToString(CultureInfo.InvariantCulture) + "s");
-                        Thread.Sleep(backoffSeconds * 1000);
+                        if (stop.WaitOne(backoffSeconds * 1000)) break;
                         backoffSeconds = Math.Min(backoffSeconds * 2, 300);
                     }
                 }
                 catch (Exception ex)
                 {
                     Log("main loop exception: " + ex.GetType().Name + ": " + ex.Message);
-                    Thread.Sleep(15000);
+                    if (stop.WaitOne(15000)) break;
                 }
+            }
+            Log("shutdown: stop requested");
+            return 0;
+        }
+
+        private static int RunDaemonMode()
+        {
+            bool createdNew;
+            using (var mutex = new Mutex(true, DaemonMutexName, out createdNew))
+            {
+                if (!createdNew) return 0;
+                using (var stop = new EventWaitHandle(false, EventResetMode.ManualReset, ShutdownEventName))
+                {
+                    stop.Reset();
+                    try { return RunDaemon(stop); }
+                    catch (Exception ex)
+                    {
+                        Log("fatal: " + ex.GetType().Name + ": " + ex.Message);
+                        return 1;
+                    }
+                }
+            }
+        }
+
+        internal static bool IsDaemonRunning()
+        {
+            try
+            {
+                using (Mutex.OpenExisting(DaemonMutexName)) { }
+                return true;
+            }
+            catch (WaitHandleCannotBeOpenedException) { return false; }
+            catch (UnauthorizedAccessException) { return true; }
+        }
+
+        // Ask a v1.1 daemon to exit and wait until its mutex disappears.
+        internal static bool StopDaemonForRestart(int timeoutMs)
+        {
+            if (!IsDaemonRunning()) return true;
+            try
+            {
+                using (var ev = new EventWaitHandle(false, EventResetMode.ManualReset, ShutdownEventName))
+                {
+                    ev.Set();
+                    var watch = Stopwatch.StartNew();
+                    while (watch.ElapsedMilliseconds < timeoutMs)
+                    {
+                        if (!IsDaemonRunning()) return true;
+                        Thread.Sleep(200);
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        internal static string StartDaemonAndVerify(int timeoutMs)
+        {
+            try
+            {
+                if (IsDaemonRunning()) return "已有一个后台服务实例在运行";
+                var psi = new ProcessStartInfo();
+                psi.FileName = AppPaths.ExePath;
+                psi.Arguments = "--daemon" + (!string.IsNullOrEmpty(AppPaths.OverrideDataDir)
+                    ? " --data-dir \"" + AppPaths.OverrideDataDir.Replace("\"", "") + "\"" : "");
+                psi.WorkingDirectory = AppPaths.ExeDirectory;
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.WindowStyle = ProcessWindowStyle.Hidden;
+                Process p = Process.Start(psi);
+                if (p == null) return "无法启动后台进程";
+                var watch = Stopwatch.StartNew();
+                while (watch.ElapsedMilliseconds < timeoutMs)
+                {
+                    if (IsDaemonRunning()) return null;
+                    Thread.Sleep(100);
+                }
+                return "后台进程已启动，但没有在限定时间内进入运行状态，请查看 campusnet.log";
+            }
+            catch (Exception ex) { return "启动后台服务失败：" + ex.Message; }
+        }
+
+        internal static string KnownProviderName(string value)
+        {
+            if (string.Equals(value, "ctcc", StringComparison.OrdinalIgnoreCase)) return "电信";
+            if (string.Equals(value, "cmcc", StringComparison.OrdinalIgnoreCase)) return "移动";
+            if (string.Equals(value, "unicom", StringComparison.OrdinalIgnoreCase)) return "联通";
+            return value;
+        }
+
+        private static int RunSelfTest()
+        {
+            string resultPath = Path.Combine(AppPaths.DataDir, "selftest-result.txt");
+            try
+            {
+                if (string.IsNullOrEmpty(AppPaths.OverrideDataDir) || Path.GetFileName(AppPaths.DataDir).IndexOf("CampusNetSelfTest", StringComparison.OrdinalIgnoreCase) < 0)
+                    throw new Exception("self-test requires --data-dir pointing to a fresh folder whose name contains CampusNetSelfTest");
+                Directory.CreateDirectory(AppPaths.DataDir);
+                string user = "selftest-user";
+                string pass = "Selftest password ! 123";
+                ConfigStore.SaveCredentials(user, pass);
+                string gotUser, gotPass;
+                if (!ConfigStore.TryLoadCredentials(out gotUser, out gotPass) || gotUser != user || gotPass != pass) throw new Exception("DPAPI credential roundtrip failed");
+                string rawFile = Encoding.UTF8.GetString(File.ReadAllBytes(AppPaths.CredPath));
+                if (rawFile.IndexOf("Selftest password", StringComparison.Ordinal) >= 0) throw new Exception("plaintext password appeared in credentials.dat");
+                var s = new AppSettings(); s.Service = "cmcc"; s.ServiceName = "移动";
+                ConfigStore.SaveSettings(s);
+                AppSettings gotS = ConfigStore.LoadSettings();
+                if (gotS.Service != "cmcc" || gotS.ServiceName != "移动") throw new Exception("settings roundtrip failed");
+                string sample = "{\"code\":200,\"message\":null,\"data\":[{\"key\":\"电信\",\"value\":\"ctcc\"},{\"key\":\"移动\",\"value\":\"cmcc\"},{\"key\":\"联通\",\"value\":\"unicom\"}]}";
+                List<ProviderOption> opts = ParseServiceOptions(ParseJson(sample));
+                if (opts.Count != 3 || opts[0].Value != "ctcc" || opts[1].Value != "cmcc" || opts[2].Value != "unicom") throw new Exception("provider list parser failed");
+                string testKey = Convert.ToBase64String(new byte[] { 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 });
+                string encrypted = AesEncrypt("selftest-加密", testKey);
+                using (var aes = Aes.Create())
+                {
+                    aes.KeySize = 128; aes.Key = Convert.FromBase64String(testKey); aes.Mode = CipherMode.ECB; aes.Padding = PaddingMode.PKCS7;
+                    using (var dec = aes.CreateDecryptor())
+                    {
+                        byte[] b = Convert.FromBase64String(encrypted);
+                        string plain = Encoding.UTF8.GetString(dec.TransformFinalBlock(b, 0, b.Length));
+                        if (plain != "selftest-加密") throw new Exception("AES roundtrip failed");
+                    }
+                }
+                File.WriteAllText(resultPath, "PASS v" + AppVersion + " selftest done", Utf8NoBom);
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                try { File.WriteAllText(resultPath, "FAIL " + ex.GetType().Name + ": " + ex.Message, Utf8NoBom); } catch { }
+                return 1;
             }
         }
 
         [STAThread]
         private static int Main(string[] args)
         {
-            bool createdNew;
-            using (var mutex = new Mutex(true, "Local\\CampusNetAutoLogin", out createdNew))
+            AppPaths.ConfigureFromArgs(args);
+            bool daemon = false, probe = false, selfTest = false, preview = false, previewOptions = false;
+            bool settings = false;
+            bool loginOnce = false;
+            string loginOnceService = "ctcc";
+            string previewPath = null;
+            for (int i = 0; i < args.Length; i++)
             {
-                if (!createdNew) return 0;
+                if (args[i] == "--daemon") daemon = true;
+                else if (args[i] == "--settings") settings = true;
+                else if (args[i] == "--probe") probe = true;
+                else if (args[i] == "--self-test") selfTest = true;
+                else if (args[i] == "--ui-preview" && i + 1 < args.Length) { preview = true; previewPath = args[i + 1]; i++; }
+                else if (args[i] == "--ui-preview-options") previewOptions = true;
+                else if (args[i] == "--login-once" && i + 1 < args.Length) { loginOnce = true; loginOnceService = args[i + 1]; i++; }
+                else if (args[i] == "--data-dir") i++;
+            }
+            ServicePointManager.Expect100Continue = false;
+            if (selfTest) return RunSelfTest();
+            if (probe)
+            {
+                Log("probe: workflow check only; no serviceLogin will be called");
+                AppSettings cfg = null;
+                try { cfg = ConfigStore.LoadSettings(); } catch { }
+                TryLoginOnce(cfg == null ? "ctcc" : cfg.Service, cfg == null ? "电信" : cfg.ServiceName, true);
+                Log("probe: finished");
+                return 0;
+            }
+            if (loginOnce)
+            {
+                // Maintenance / acceptance-test entry point: one real login using the saved provider and no daemon.
+                Log("one-shot login test requested for provider=" + loginOnceService);
+                return TryLoginOnce(loginOnceService, KnownProviderName(loginOnceService), false) ? 0 : 1;
+            }
+            if (daemon) return RunDaemonMode();
+            // A no-argument launch is also how the existing Startup shortcut starts us.
+            // With a complete saved setup and no daemon running, that launch must stay
+            // silent instead of showing the settings window at every sign-in. When the
+            // daemon is already running, opening the EXE still shows the settings window.
+            if (!preview && !settings)
+            {
+                bool configured = false;
+                try { configured = ConfigStore.HasCredentials && ConfigStore.LoadSettings() != null; }
+                catch { configured = false; }
+                if (configured && !IsDaemonRunning()) return RunDaemonMode();
+            }
+            try { Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false); }
+            catch { }
+            if (preview)
+            {
+                try { SettingsForm.RenderPreview(previewPath, previewOptions); return 0; }
+                catch (Exception ex) { Log("ui preview failed: " + ex.Message); return 1; }
+            }
+            bool uiNew;
+            using (var uiMutex = new Mutex(true, UiMutexName, out uiNew))
+            {
+                if (!uiNew)
+                {
+                    MessageBox.Show("设置窗口已经打开。\n\n请切换到任务栏上已有的“校园网自动登录 · 设置”窗口。", "校园网自动登录", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return 0;
+                }
                 try
                 {
-                    ServicePointManager.Expect100Continue = false;
-                    if (args.Length > 0 && args[0] == "--probe")
-                    {
-                        Log("probe: online login workflow check, no serviceLogin");
-                        TryLoginOnce(true);
-                        Log("probe: finished");
-                        return 0;
-                    }
-                    Run();
+                    Application.Run(new SettingsForm());
+                    return 0;
                 }
                 catch (Exception ex)
                 {
-                    Log("fatal: " + ex.GetType().Name + ": " + ex.Message);
+                    Log("ui fatal: " + ex.GetType().Name + ": " + ex.Message);
+                    try { MessageBox.Show("设置界面遇到错误：\n" + ex.Message, "校园网自动登录", MessageBoxButtons.OK, MessageBoxIcon.Error); } catch { }
                     return 1;
                 }
             }
-            return 0;
         }
     }
 }

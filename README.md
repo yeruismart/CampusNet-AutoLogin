@@ -1,135 +1,127 @@
-# CampusNet AutoLogin
+# CampusNet AutoLogin v1.1.0
 
-面向**成都信息工程大学校园网当前锐捷 ePortal + CAS 认证页**的 Windows 后台自动认证工具：登录 Windows 后静默启动，定时检查联网状态，掉线时自动用保存的账号走网页登录流程并选择**电信**，最后验证公网恢复。
+面向**成都信息工程大学校园网当前锐捷 ePortal + CAS 认证页**的 Windows 后台自动认证工具。一个 EXE 完成首次设置，保存账号密码和运营商后，登录 Windows 时静默恢复认证，掉线时自动重连。
 
-> 非学校、锐捷或运营商官方项目。校园网认证流程可能随后台升级变化；本仓库按编写时的实际流程实现，详见 [docs/PROTOCOL.md](docs/PROTOCOL.md)。
+> 非学校、锐捷或运营商官方项目。门户可能更新，已验证流程见 [docs/PROTOCOL.md](docs/PROTOCOL.md)。
 
 ## 功能
 
-- **Windows 登录后自动运行**：在当前用户的“启动”文件夹添加快捷方式，无需管理员权限，也不是 Windows 服务。
-- **掉线自动重连**：每 30 秒检查网络；确认离线后自动执行 ePortal → CAS 登录 → 选择电信 → 验证联网。
-- **低占用**：单个无窗口 .NET Framework 进程，空闲时大多在休眠；无常驻浏览器、无 PowerShell 守护循环。
-- **凭据本机加密**：账号密码经 Windows DPAPI（CurrentUser）加密保存为安装目录的 `credentials.dat`，不写日志、不写注册表、不上传第三方。
-- **日志可查**：`campusnet.log` 记录启动、检测掉线、成功/失败和退避，约 2 MB 自动轮转。
-- **单实例**：同一 Windows 会话只运行一个守护进程。
+- **单文件 EXE，首次打开就是设置向导**：填写校园网账号和密码，读取门户当前实际提供的运营商列表，选中自己的运营商后保存。
+- **保存前测试登录**：点击“保存并登录”后真实提交所选运营商并验证联网，成功才保存本机设置。
+- **开机自动认证**：首次设置默认勾选“登录 Windows 后自动启动”，在当前用户 Startup 文件夹创建快捷方式，以 `--daemon` 在后台静默运行。不需要管理员权限，不是系统服务。
+- **掉线自动重连**：守护每 30 秒做一次小流量连通性检查；确认离线时用已保存的运营商重新登录，再确认公网恢复。
+- **低占用**：单个无窗口 .NET Framework 进程，空闲时主要休眠；不用浏览器或 PowerShell 循环。
+- **凭据保护**：账号和密码用 Windows DPAPI（CurrentUser）加密，只有本机同一个 Windows 用户能解密。日志不记录密码、加密后的密码、Cookie 或 ticket。
+- **可重复打开设置**：服务正在运行时双击 EXE，会打开现有设置窗口，可改账号密码、切换运营商、开关自启或停止后台服务。
 
-## 适用条件
+## 使用
 
-- Windows 10 / 11，Windows PowerShell 5.1，系统自带 .NET Framework 4.x 的 `csc.exe`。
-- 能打开该校当前校园网认证页，并可用“用户名密码 → 电信”手动登录。其他学校或其它认证方式不在支持范围。
-- 同一时间只允许一台设备在线是校园网策略；本项目不会绕过该限制，也不会在别的设备登录。请只在自己的电脑自动恢复自己的账号会话。
-- 安装只需普通用户权限，不改代理、DNS、路由、网卡、防火墙或驱动。
+1. 从 [Releases](https://github.com/yeruismart/CampusNet-AutoLogin/releases) 下载最新版 ZIP 并解压。只需要 `CampusNetAutoLogin.exe`；建议放一个固定文件夹，不要在运行时移动它。
+2. 双击 EXE。首次打开显示“校园网自动登录 · 设置”。
+3. 填校园网账号和密码，点击 **读取可用运营商**。程序会用这套账号验证 CAS 并读取门户实际列表；这一步不会提交 `serviceLogin`。
+4. 在下拉列表选择自己的运营商（本机账号已实测 **电信 ctcc**；移动 `cmcc`、联通 `unicom` 可动态读取和选择，但未用相应账号做端到端实测）。
+5. 保持勾选“登录 Windows 后自动启动”，点击 **保存并登录**。成功后窗口关闭，后台静默运行。
 
-## 快速开始
+之后开机进入 Windows 桌面后不用打开网页认证；发现被下线时自动重连。可以看到守护进程 `CampusNetAutoLogin.exe`（任务管理器），但正常情况下无窗口、无托盘图标。
 
-1. 下载本仓库（`Code → Download ZIP` 解压，或 `git clone`）。无需 Visual Studio、.NET SDK 或 Node.js。
-2. 双击 `Install.cmd`。它会：用系统自带的 .NET Framework C# 编译器构建 `dist\CampusNetAutoLogin.exe`；把程序和文档复制到 `%LOCALAPPDATA%\Programs\CampusNetAutoLogin`；弹窗让你输入学号/账号和密码（密码默认隐藏）；用 DPAPI 保存 `credentials.dat`；在“启动”文件夹创建 `CampusNetAutoLogin.lnk`；立即在后台启动。
-3. 以后登录 Windows 后自动后台运行，无需手动认证。日志在 `%LOCALAPPDATA%\Programs\CampusNetAutoLogin\campusnet.log`。
+本机升级说明：v1.0 的数据在 EXE 同目录，v1.1 会继续使用该目录以保留凭据和日志。全新使用时数据在 `%LOCALAPPDATA%\CampusNetAutoLogin`。
 
-也可在 PowerShell 中运行：
+### 改设置、停止、卸载
 
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install.ps1
-```
+- **服务在运行时双击 EXE**：打开设置，已填入保存的账号（密码隐藏）。修改后重新读取运营商并保存即可。
+- **要打开设置但后台服务已停止**：在命令行运行 `CampusNetAutoLogin.exe --settings`。这是 v1.1 无参数启动兼容旧版快捷方式后的显式设置入口。
+- **停止本次登录期间的自动重连**：设置窗口点“停止后台服务”。若仍启用开机自启，下次登录 Windows 会再次启动。
+- **卸载**：先打开设置取消勾选开机自启并保存（或停止服务后手动删除 Startup 里的 `CampusNetAutoLogin.lnk`），结束 `CampusNetAutoLogin.exe`，然后删除 EXE 所在文件夹和 `%LOCALAPPDATA%\CampusNetAutoLogin` 数据目录（如使用 v1.0 旧数据则在其旧目录）。
 
-`Install.cmd` 已用 `-ExecutionPolicy Bypass` 调用脚本。程序是从开源源码构建的未签名可执行文件；请只从本仓库获取，或在审查源码后自行构建。
+### 关于无参数启动
 
-### 安装脚本可选项
+- 无配置、无守护运行：启动设置向导。
+- 已保存完整配置且守护未运行：无参数启动静默进入守护。这样 v1.0 留下的无参数 Startup 快捷方式升级后也不会在登录时弹窗口。
+- 守护已在运行：再次双击 EXE 打开设置窗口。
+- 显式 `--daemon` 总是进入守护模式；显式 `--settings` 总是打开设置。
 
-| 参数 | 作用 |
-| --- | --- |
-| `-InstallDir <目录>` | 自定义每个用户的安装目录，默认 `%LOCALAPPDATA%\Programs\CampusNetAutoLogin`。 |
-| `-ResetCredentials` | 重新弹窗录入账号密码；若取消，旧凭据保持不变。 |
-| `-NoStartup` | 不创建登录启动快捷方式。 |
-| `-NoLaunch` | 安装后不立即启动。 |
-| `-SkipBuild` | 使用已有 `dist\CampusNetAutoLogin.exe`，跳过编译。 |
-| `-SkipCredentials` | 跳过凭据弹窗（自动化测试/预置凭据时用；没有凭据时程序不会登录）。 |
+## 数据与日志
 
-换密码：在仓库目录运行
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install.ps1 -ResetCredentials
-```
-
-### 卸载
-
-双击 `Uninstall.cmd`，或运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Uninstall.ps1`。默认会停掉从该安装目录启动的进程，删除属于它的启动快捷方式，并删除 `%LOCALAPPDATA%\Programs\CampusNetAutoLogin`（含加密凭据和日志）。脚本依靠安装目录中的 `.campusnet-auto-login-install` 标记防误删普通目录。想保留凭据和日志：加 `-KeepData`。
-
-## 它如何工作
-
-1. 每 30 秒向 `http://www.msftconnecttest.com/connecttest.txt` 发起短超时 GET；只有 HTTP 200 且正文包含 `Microsoft Connect Test` 才认为公网在线。认证页劫持返回其他正文会判离线。
-2. 判定离线且网卡有连接时：用 UDP connect 发现访问校园门户的本机 IPv4 → 获取新 ePortal session → CAS 页取一次性 AES 密钥和 execution token → 用 AES-128-ECB 加密密码并提交 → 取 ticket 页 → 查询服务列表并选“电信” → 提交 `serviceLogin` → 再取公网连通性测试页确认恢复。
-3. 失败按 10、20、40、80、160、300 秒退避后重试，成功后恢复 30 秒轮询。睡眠/休眠唤醒后会重新检测。
-4. 请求只直连校园门户（`10.254.241.66`）或微软连通性测试地址，不走代理、不经远程服务器、没有遥测或分析。日志不写入密码、加密后的密码、Cookie 或 ticket。完整请求流程见 [docs/PROTOCOL.md](docs/PROTOCOL.md)。
-
-## 安全与隐私
-
-- **仓库不包含真实账号、密码、DPAPI 密文、Cookie、ticket、运行日志、个人截图或浏览器资料。** `.gitignore` 已忽略凭据、日志、构建产物和临时目录。
-- 密码通过 Windows `ProtectedData.Protect` 加密，只有同一台电脑的同一 Windows 用户能解密；换电脑或换用户要重新录入。DPAPI 不能防御同一用户会话下的恶意软件或管理员。
-- `credentials.dat` 是私密文件，不要上传或发给别人；若从别处拿到预置凭据也不要使用。请只运行本仓库脚本、输入自己的账号。
-- 程序不把明文密码写入磁盘，但运行时需在内存解密并发送给学校 CAS 登录页，这是网页自动登录的必然要求。
-- 不改 Wi-Fi、路由、DNS、代理或网卡设置，不绕过认证、限速、终端数限制或校园网规定。
-
-## 已知限制与排错
-
-- **不是“绝对不会掉线”的保活器。** 后台探测会产生少量流量，可能影响空闲判定，但后台策略可能变化，不能保证阻止踢下线。目标是：Windows 已登录、账号密码仍有效时，发现被踢后自动重新认证。编写当天在本机 Windows 11 实测：人为通过门户下线后约 27 秒恢复联网（检测到登录成功约 3 秒）。
-- **在 Windows 用户登录后才启动**：这是 Startup 快捷方式，不是系统服务。锁屏/睡眠时已登录用户仍可运行；未登录桌面或冷启动尚未进入 Windows 前不会自动认证。
-- 若校园网改成验证码、短信/双因素或换了登录页，日志会记录 `login paused: CAS page is requesting a captcha` 或流程错误并退避；需手动登录或更新本项目。
-- 网线未插、Wi-Fi 未连或门户不可达时只能等待/重试。
-- 示例日志（pid/时间不同）：
+全新 v1.1 安装：
 
 ```text
-2026-12-31 16:43:56  startup: pid=1234 version=1.0.0
-2026-12-31 16:43:57  startup: internet already online
-...
-2026-12-31 16:44:29  offline detected: trying automatic login
-2026-12-31 16:44:32  login success: CAS + telecom (ctcc) + internet verified
+%LOCALAPPDATA%\CampusNetAutoLogin\
+  credentials.dat   DPAPI CurrentUser 加密的账号密码
+  settings.json     仅运营商 value/name，例如 {"service":"ctcc","serviceName":"电信"}
+  campusnet.log     启动、掉线、登录成功/失败、退避；约 2 MB 轮转
 ```
 
-- 查看日志：`Get-Content -Encoding UTF8 "$env:LOCALAPPDATA\Programs\CampusNetAutoLogin\campusnet.log" -Tail 30`。
-- 无窗口、无托盘图标是正常设计；在任务管理器看 `CampusNetAutoLogin.exe` 或查日志。
-- 若日志报 `login exception`、`login failed` 或 `CAS POST unexpected HTTP`，先手动打开门户确认账号和认证页正常。**不要**把完整个人日志、密码或 `credentials.dat` 发到 Issue。
+v1.0 升级：继续使用旧版 EXE 同目录的数据，例如本机的 `CampusNet\credentials.dat`、`settings.json`、`campusnet.log`。
 
-### 诊断
+`credentials.dat` 是私密文件，不要上传或发给别人。日志通常只有事件和错误，但排错时仍不要公开完整个人日志。
 
-`--probe` 只读诊断：在线时执行到 `serviceSelection` 后停止，不调用 `serviceLogin`，不会重新登录或改运营商。它和守护进程共用单实例互斥量，所以先暂停已运行的实例再运行：
+## 实测结果
 
-```powershell
-$exe = "$env:LOCALAPPDATA\Programs\CampusNetAutoLogin\CampusNetAutoLogin.exe"
-Start-Process -FilePath $exe -ArgumentList '--probe' -Wait
-Get-Content -Encoding UTF8 "$env:LOCALAPPDATA\Programs\CampusNetAutoLogin\campusnet.log" -Tail 8
-```
+- Windows 11，本机校园网入口 `http://10.254.241.66`，账号所选运营商为**电信**。
+- 2026-12-31 两次用门户下线接口真实断开当前电脑会话。最终构建（SHA-256 `ddf75466…`，无参数启动的 pid 6924）在 17:29 这次：从下线响应到公网恢复约 **21.7 秒**（包括等待 30 秒周期的轮询）；守护 17:29:40 记录掉线并读取到三个运营商，17:29:42 记录 `电信 (ctcc) + internet verified`。走向：新门户会话 → CAS → 动态列表精确匹配已保存的 `ctcc` → `serviceLogin` 成功 → 微软连通性验证通过。
+- 守护实测无窗口，工作集约 30–40 MiB，CPU 累计时间接近零。
+- 首次设置窗体用离屏预览和隔离自测验证；登录逻辑本身经过真实断网重连验收。未用真实账号测试移动、联通。
 
-Probe 结束后重新登录 Windows 或运行正常安装流程即可恢复守护。日常使用不需要执行。
-
-## 仓库结构
+日志示例（实际输出，pid/时间会不同）：
 
 ```text
-CampusNet-AutoLogin/
-├─ src/CampusNetAutoLogin.cs   # 全部守护逻辑（C# 5 / .NET Framework 4.x）
-├─ Install.ps1 / Install.cmd   # 用户级安装、凭据设置、启动项、启动
-├─ Setup-Credentials.ps1       # WinForms 凭据输入 + DPAPI
-├─ Uninstall.ps1 / .cmd        # 卸载
-├─ build.ps1 / build.cmd       # 用系统自带 csc 构建 dist\CampusNetAutoLogin.exe
-├─ docs/PROTOCOL.md            # 已分析和使用的 HTTP 认证流程
-├─ LICENSE                     # MIT
-└─ .gitignore
+2026-12-31 17:27:32  startup: pid=6924 version=1.1.0
+2026-12-31 17:27:32  daemon config: service=ctcc (电信)
+2026-12-31 17:27:34  startup: internet already online
+2026-12-31 17:29:40  offline detected: trying automatic login
+2026-12-31 17:29:40  login: portal offered 电信 (ctcc), 移动 (cmcc), 联通 (unicom)
+2026-12-31 17:29:42  login success: 电信 (ctcc) + internet verified
 ```
 
-## 构建与开发
+查看日志（全新安装路径）：
 
-要求 Windows 10/11、Windows PowerShell 5.1、.NET Framework 4.x（系统自带，无联网下载依赖）：
+```powershell
+Get-Content -Encoding UTF8 "$env:LOCALAPPDATA\CampusNetAutoLogin\campusnet.log" -Tail 30
+```
+
+## 适用条件与已知限制
+
+- Windows 10 / 11（含系统自带 .NET Framework 4.x）。无管理员权限要求；不改 DNS、代理、路由、网卡或防火墙。
+- 仅适用于该校当前“用户名密码 → CAS → 选择运营商”的门户流程；不是通用校园网客户端。
+- **不是绝对不会掉线**：每 30 秒的小请求可能降低空闲判定概率，但无法保证阻止学校踢下线；核心保证是发现掉线后自动重连。
+- 登录 Windows 用户后才会启动；尚未登录桌面、完全关机期间不会运行。锁屏/睡眠唤醒后守护仍会重新检测。
+- 校园网限制一台设备在线：程序只用当前电脑、保存的账号重新认证，不借用其他设备，也不绕过终端数限制。
+- 如果学校新增图形/短信验证码、双因素或更换登录页，程序会记录失败并退避，不尝试绕过；需手动登录或更新源码。
+- 如果网线未插、Wi‑Fi 未连接或门户本身不可达，只能等待重试。
+- 未签名 EXE 可能触发 SmartScreen；请从本仓库 Releases 下载或审查源码后自行构建。
+- 仅保存凭据不保证账号仍有效。修改校园网密码后需打开设置更新。
+
+## 构建与测试
+
+要求 Windows 10/11 自带 Windows PowerShell 5.1 和 .NET Framework 4.x 的 `csc.exe`。无 Visual Studio、外部包或网络依赖。
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-产物为 `dist\CampusNetAutoLogin.exe`，脚本打印 SHA-256。无包管理器依赖、无第三方 DLL、无原生程序集；修改 `src\CampusNetAutoLogin.cs` 后重新构建即可。安装后的日志与加密凭据在安装目录，不在 `src\`。
+产物：`dist\CampusNetAutoLogin.exe`，脚本输出字节数和 SHA-256。本版构建为 55,296 字节，SHA-256 `ddf75466dfb096e397250b30f5810c49a07bc494bea1a9ed6932899aa5b769b6`。
 
-### 适配其他门户或学校
+隐藏维护/测试入口（不需要日常使用）：
 
-本实现依赖“锐捷 ePortal 工作流 + CAS 用户名密码 + AES 字段 + 选择运营商”的页面结构；其他学校可能完全不同，不保证可用。相近 ePortal 门户可 fork 后从 `PortalSession.Portal`、`Program.FlowKey`、CAS 路径、`serviceSelection` 匹配条件和连通性检查地址开始修改，请先在测试环境确认。欢迎通过 Issue/PR 分享通用化改进，勿附真实账号或日志。
+- `--self-test --data-dir <一个路径名含 CampusNetSelfTest 的全新目录>`：隔离验证 DPAPI 凭据、AES、设置、运营商列表解析，不访问真实门户；输出 `selftest-result.txt`。
+- `--ui-preview <png> [--ui-preview-options] --data-dir <全新目录>`：离屏渲染设置窗体的空状态/已发现运营商状态。
+- `--probe`、`--login-once <ctcc|cmcc|unicom>`：针对真实门户的维护诊断；可能影响现有在线会话，普通用户不要运行。
 
-## 许可与免责声明
+## 仓库结构
 
-以 [MIT License](LICENSE) 发布。请自行判断并遵守所在学校上网规定，仅用于自动化本人获授权的账号登录；不得用于绕过认证、共享账号、突破终端数限制或其它不当用途。程序按“现状”提供，不附带任何担保。
+```text
+CampusNet-AutoLogin/
+├─ src/CampusNetAutoLogin.cs   # 认证流程、守护、DPAPI、设置与启动快捷方式
+├─ src/SettingsForm.cs        # v1.1 单 EXE WinForms 设置向导
+├─ docs/PROTOCOL.md            # 已确认的 HTTP 认证流程与设计边界
+├─ build.ps1 / build.cmd       # 用系统自带编译器构建
+├─ LICENSE
+└─ README.md
+```
+
+## 安全与许可
+
+- 凭据只发给学校 CAS；请求直连校园门户和微软连通性测试地址，不走第三方服务器、无遥测。
+- DPAPI 不能抵御同一 Windows 用户会话下的恶意软件或管理员。运行时必须在内存解密并向学校 CAS 提交密码，这是自动登录的必要条件。
+- 仅用于自动化本人获授权的账号登录，遵守学校网络规定；不得共享账号、绕过认证或突破终端数限制。
+- 以 [MIT License](LICENSE) 发布，按“现状”提供，不附带担保。

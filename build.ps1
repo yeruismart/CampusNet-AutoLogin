@@ -17,9 +17,9 @@ if ([string]::IsNullOrWhiteSpace($OutputDir)) {
     $OutputDir = Join-Path $PSScriptRoot 'dist'
 }
 
-$source = Join-Path $PSScriptRoot 'src\CampusNetAutoLogin.cs'
-if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
-    throw "Source file not found: $source"
+$sourceFiles = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'src') -Filter '*.cs' -File | Sort-Object Name | ForEach-Object { $_.FullName })
+if ($sourceFiles.Count -eq 0) {
+    throw 'No C# source files found in the src directory.'
 }
 
 $frameworkRoot = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
@@ -49,9 +49,11 @@ $arguments = @(
     '/r:System.Core.dll',
     '/r:System.Web.Extensions.dll',
     '/r:System.Security.dll',
-    ('/out:' + $tempExe),
-    $source
+    '/r:System.Windows.Forms.dll',
+    '/r:System.Drawing.dll',
+    ('/out:' + $tempExe)
 )
+$arguments += $sourceFiles
 
 Write-Host 'Building CampusNetAutoLogin.exe ...'
 & $csc @arguments
