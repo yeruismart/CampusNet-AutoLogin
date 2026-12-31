@@ -1,5 +1,5 @@
 // CampusNetAutoLogin — 成都信息工程大学校园网自动认证守护
-// Windows logon helper for the H3C ePortal + CAS username/password flow.
+// Windows logon helper for the Ruijie ePortal + CAS username/password flow.
 // SPDX-License-Identifier: MIT
 
 using System;

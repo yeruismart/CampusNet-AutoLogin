@@ -1,6 +1,6 @@
 # CampusNet AutoLogin
 
-面向**成都信息工程大学校园网当前锐捷 / H3C ePortal + CAS 认证页**的 Windows 后台自动认证工具：登录 Windows 后静默启动，定时检查联网状态，掉线时自动用保存的账号走网页登录流程并选择**电信**，最后验证公网恢复。
+面向**成都信息工程大学校园网当前锐捷 ePortal + CAS 认证页**的 Windows 后台自动认证工具：登录 Windows 后静默启动，定时检查联网状态，掉线时自动用保存的账号走网页登录流程并选择**电信**，最后验证公网恢复。
 
 > 非学校、锐捷或运营商官方项目。校园网认证流程可能随后台升级变化；本仓库按编写时的实际流程实现，详见 [docs/PROTOCOL.md](docs/PROTOCOL.md)。
 
@@ -105,7 +105,7 @@ Probe 结束后重新登录 Windows 或运行正常安装流程即可恢复守�
 ## 仓库结构
 
 ```text
-CampusNetAutoLogin/
+CampusNet-AutoLogin/
 ├─ src/CampusNetAutoLogin.cs   # 全部守护逻辑（C# 5 / .NET Framework 4.x）
 ├─ Install.ps1 / Install.cmd   # 用户级安装、凭据设置、启动项、启动
 ├─ Setup-Credentials.ps1       # WinForms 凭据输入 + DPAPI
@@ -115,8 +115,6 @@ CampusNetAutoLogin/
 ├─ LICENSE                     # MIT
 └─ .gitignore
 ```
-
-仓库内容位于 `CampusNet-AutoLogin` 目录；文档内链接相对该目录。
 
 ## 构建与开发
 
@@ -130,7 +128,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 
 ### 适配其他门户或学校
 
-本实现依赖“H3C ePortal 工作流 + CAS 用户名密码 + AES 字段 + 选择运营商”的页面结构；其他学校可能完全不同，不保证可用。相近 H3C 门户可 fork 后从 `PortalSession.Portal`、`Program.FlowKey`、CAS 路径、`serviceSelection` 匹配条件和连通性检查地址开始修改，请先在测试环境确认。欢迎通过 Issue/PR 分享通用化改进，勿附真实账号或日志。
+本实现依赖“锐捷 ePortal 工作流 + CAS 用户名密码 + AES 字段 + 选择运营商”的页面结构；其他学校可能完全不同，不保证可用。相近 ePortal 门户可 fork 后从 `PortalSession.Portal`、`Program.FlowKey`、CAS 路径、`serviceSelection` 匹配条件和连通性检查地址开始修改，请先在测试环境确认。欢迎通过 Issue/PR 分享通用化改进，勿附真实账号或日志。
 
 ## 许可与免责声明
 
