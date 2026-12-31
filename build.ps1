@@ -22,6 +22,11 @@ if ($sourceFiles.Count -eq 0) {
     throw 'No C# source files found in the src directory.'
 }
 
+$iconPath = Join-Path $PSScriptRoot 'assets\app.ico'
+if (-not (Test-Path -LiteralPath $iconPath -PathType Leaf)) {
+    throw 'Missing assets\app.ico. Restore the bundled icon asset before building.'
+}
+
 $frameworkRoot = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 if (-not (Test-Path -LiteralPath (Join-Path $frameworkRoot 'csc.exe'))) {
     $frameworkRoot = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319'
@@ -45,6 +50,7 @@ $arguments = @(
     '/nologo',
     '/target:winexe',
     '/optimize+',
+    ('/win32icon:' + $iconPath),
     '/r:System.dll',
     '/r:System.Core.dll',
     '/r:System.Web.Extensions.dll',

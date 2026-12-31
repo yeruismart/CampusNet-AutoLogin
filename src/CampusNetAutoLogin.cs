@@ -27,8 +27,8 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("CampusNetAutoLogin")]
 [assembly: AssemblyDescription("Windows 校园网自动认证：首次设置向导 + 静默自动重连")]
 [assembly: AssemblyCompany("CampusNetAutoLogin contributors")]
-[assembly: AssemblyVersion("1.3.0.0")]
-[assembly: AssemblyFileVersion("1.3.0.0")]
+[assembly: AssemblyVersion("1.4.0.0")]
+[assembly: AssemblyFileVersion("1.4.0.0")]
 
 namespace CampusNetAutoLogin
 {
@@ -382,7 +382,7 @@ namespace CampusNetAutoLogin
 
     internal static class Program
     {
-        internal const string AppVersion = "1.3.0";
+        internal const string AppVersion = "1.4.0";
         private const string Portal = PortalSession.Portal;
         private const string ConnectivityUrl = "http://www.msftconnecttest.com/connecttest.txt";
         private const string ConnectivityText = "Microsoft Connect Test";

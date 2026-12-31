@@ -1,4 +1,4 @@
-# CampusNet AutoLogin v1.3.0
+# CampusNet AutoLogin v1.4.0
 
 面向**成都信息工程大学校园网当前锐捷 ePortal + CAS 认证页**的 Windows 后台自动认证工具。一个 EXE 完成首次设置，保存账号密码和运营商后，登录 Windows 时静默恢复认证，掉线时自动重连。
 
@@ -11,6 +11,7 @@
 - **开机自动认证**：首次设置默认勾选“登录 Windows 后自动启动”，在当前用户 Startup 文件夹创建带 `--daemon` 的快捷方式，在后台静默运行。不需要管理员权限，不是系统服务。
 - **掉线自动重连**：守护每 30 秒做一次小流量连通性检查；确认离线时用已保存的运营商重新登录，再确认公网恢复。
 - **低占用**：单个无窗口 .NET Framework 进程，空闲时主要休眠；不用浏览器或 PowerShell 循环。
+- **应用图标（v1.4）**：WorkBuddy ImageGen 生成的蓝色圆角盾牌图标（Wi‑Fi、闭锁与循环箭头）已嵌入 EXE，并显示在设置窗口标题栏；内含 16–256 px 九档尺寸，不增加后台进程或联网行为。
 - **本地有界日志（v1.2+）**：默认在 EXE 旁的 `logs` 文件夹按天写日志；不联网上传、无遥测。默认保留 7 天、最多占用 20 MB，可在设置窗口调整。
 - **自选本地日志目录与导出（v1.3）**：设置窗口可直接编辑或浏览日志目录，点“应用日志设置”立即保存并切换；也可把当前日志打包导出为自选的本地 ZIP，不包含账号、密码、凭据或设置，不自动上传。
 - **凭据保护**：账号和密码用 Windows DPAPI（CurrentUser）加密，只有本机同一个 Windows 用户能解密。日志不记录密码、加密后的密码、Cookie 或 ticket。
@@ -80,7 +81,7 @@
 - **会不会影响自启**：SmartScreen 不会改动设置或自启快捷方式，但若它拦截了 EXE 的启动，后台守护就无法运行。因此不能保证未签名文件在所有机器上都能完全不受拦截地自启。本机 v1.2 的 Startup 快捷方式已明确设为 `--daemon`、窗口样式最小化。
 - **如何消除**：可靠方式是给 EXE 做受信任的 Authenticode 代码签名并建立声誉（公开受信任的代码签名证书通常需要向 CA 验证身份，EV 证书更利于 SmartScreen 声誉；新证书的声誉需要时间积累）。自签名证书只适合本机开发测试，不能当作对所有机器都有效的 SmartScreen 解决方案。应用本身未附带签名私钥或证书。
 - 如确认 EXE 来自可信来源且校验值相符，可在提示中点“更多信息 → 仍要运行”；不要关闭 SmartScreen 或添加宽泛的 Defender 排除。也可把构建产物提交 Microsoft 误报分析，但不保证立即消除提示。
-- 本版产物 82,944 字节，SHA-256 `9e4ca27962f86d50a08f8b3f0b9728321123ab0888094c7c69674caba79787e2`。
+- 本版产物 219,136 字节，SHA-256 `a00405c5f43750bca3f7786217dfebcb81426e094ab7c4b426adead1c4d79177`。加入图标不会改变 EXE 的未签名状态或 SmartScreen 声誉。
 
 ## 实测结果
 
@@ -89,6 +90,7 @@
 - v1.2.0 守护无窗口，工作集约 34 MiB、私有内存约 24 MiB，空闲时 CPU 累计时间接近零。
 - `--self-test` 隔离自测通过（v1.3.0：`PASS v1.3.0 selftest done`）：日志保留/轮转清理、自定义绝对目录规范化与持久化、拒绝相对路径或普通文件、实际写入自定义目录、ZIP 加入当前日志但绝不含凭据/设置/明文密码，以及 DPAPI/AES/运营商解析。
 - v1.3.0 另用隔离 CLI 实测 `--export-logs` 生成 670 字节 ZIP（仅 `export-info.txt` 与 1 个日志，日志自身追加导出成功记录）。本机已于 22:12 从 v1.2.0 升级并启动 v1.3.0（pid 27988，`startup: internet already online`，无主窗口，工作集约 35.6 MiB、私有内存约 25.6 MiB）。对生产日志实际运行 `--export-logs` 成功（退出码 0，2238 字节 ZIP，仅 `export-info.txt`、当天日志和 `campusnet-legacy.log`，无凭据/设置；日志追加 `export: success`）。设置窗口用离屏 GUI 预览检查，v1.3 新日志目录行、四个按钮与底部控件完整可见；实际受控下线自动重登验证沿用 v1.2.0（v1.3 未改认证流程）。未用真实账号测试移动、联通；本机未执行真实重启，自启快捷方式已核对目标与 `--daemon` 参数。
+- v1.4.0 图标验收：WorkBuddy ImageGen 母版的九档 ICO（16/20/24/32/40/48/64/128/256 px）逐帧确认 RGBA 与透明通道可用；隔离 `--self-test` 输出 `PASS v1.4.0 selftest done`；`ExtractAssociatedIcon` 从新 EXE 实际提取出 32×32 图标，深色/浅色背景、16–128 px 预览与两种离屏设置窗口（606×725）的标题栏图标均已目视检查。本机于 23:01 从 v1.3.0 升级并启动 v1.4.0（pid 21568；`startup: internet already online`；无窗口；工作集约 33.4 MiB，私有内存约 24.0 MiB）。v1.4.0 只更改图标资源、标题栏图标显示和版本号，没有修改认证/日志逻辑，未重新做受控下线测试。
 
 日志示例（实际输出，pid/时间会不同）：
 
@@ -130,7 +132,7 @@ Get-ChildItem -LiteralPath $logs -Filter "campusnet-$day*.log" |
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-产物：`dist\CampusNetAutoLogin.exe`，脚本输出字节数和 SHA-256。本版构建为 **64,000 字节**，SHA-256 `3c5a9271969873c66d419c133197d7994dcd080793c5a85fd2651747a85c6b29`。
+产物：`dist\CampusNetAutoLogin.exe`，脚本输出字节数和 SHA-256。本版构建为 **219,136 字节**，SHA-256 `a00405c5f43750bca3f7786217dfebcb81426e094ab7c4b426adead1c4d79177`。`build.ps1` 会从 `assets\app.ico` 嵌入图标；编译仍不依赖外部包。若要重新导出 ICO，可用 `python tools/make_icon.py`（仅维护图标时需要 Pillow 10+，本机用 Pillow 12.3 测试）。
 
 隐藏维护/测试入口（不需要日常使用）：
 
@@ -146,6 +148,8 @@ CampusNet-AutoLogin/
 ├─ src/CampusNetAutoLogin.cs   # 认证流程、守护、DPAPI、设置与启动快捷方式
 ├─ src/SettingsForm.cs         # 单 EXE WinForms 设置向导（v1.3 加日志目录、应用与导出）
 ├─ src/LocalLog.cs             # 本地按日日志、轮转/清理、自选目录与 ZIP 导出
+├─ assets/                    # WorkBuddy ImageGen 图标母版、多尺寸 ICO 与透明 256 px PNG
+├─ tools/make_icon.py         # 仅维护图标时，从透明母版重建 ICO（Pillow）
 ├─ docs/PROTOCOL.md            # 已确认的 HTTP 认证流程与设计边界
 ├─ build.ps1 / build.cmd       # 用系统自带编译器构建
 ├─ CHANGELOG.md

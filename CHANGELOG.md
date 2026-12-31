@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.4.0 — 2026-12-31
+
+- **New application icon:** generated with WorkBuddy ImageGen: a modern blue gradient rounded square with a white shield, Wi‑Fi arcs, lock and circular reconnection arrows. WorkBuddy repaired a small artifact at the bottom-right corner of the generated master before delivery. The published master has a transparent rounded-corner exterior; the solid tile and white symbols remain opaque.
+- **Embedded at every Windows icon size:** `assets/app.ico` contains 16, 20, 24, 32, 40, 48, 64, 128 and 256 px RGBA frames. `build.ps1` now requires `assets/app.ico` and passes `/win32icon:` to csc. The settings form enables the Windows title-bar icon (`ShowIcon = true`), using the embedded executable icon. Added transparent `assets/app-icon-1024.png`, `assets/app-icon-256.png`, provenance notes in `assets/README.md`, and maintainer-only `tools/make_icon.py` to regenerate the ICO with Pillow (not needed to build or run the app).
+- **Version and compatibility:** assembly/file version and `AppVersion` are 1.4.0; the authentication, logging, settings and startup behavior are unchanged. The executable remains unsigned.
+- **Verified:** v1.4.0 is 219,136 bytes, SHA-256 `a00405c5f43750bca3f7786217dfebcb81426e094ab7c4b426adead1c4d79177`. Pillow enumerated all nine RGBA frames and their alpha range; both dark and light real-size previews and enlarged 16–64 px views were inspected. Isolated `--self-test` passed (`PASS v1.4.0 selftest done`), both fresh and provider-options UI previews rendered at 606×725 with the new icon in the title bar, and `ExtractAssociatedIcon` returned a non-empty 32×32 icon from the built EXE. On the local installation the v1.3.0 EXE was backed up, replaced by v1.4.0, and started as pid 21568 at 23:01 (`startup: internet already online`; no main window; ~33.4 MiB working set and ~24.0 MiB private memory shortly after startup). The Startup shortcut already targets that EXE with `--daemon`. No real reboot or controlled logout was repeated for this icon-only release.
+
 ## v1.3.0 — 2026-12-31
 
 - **Choose the local log folder:** the settings window now has an editable “日志目录” field, a “浏览…” folder picker, “恢复默认目录” and “应用日志设置”. `settings.json` persists an optional absolute `logDirectory`. Applying only the log settings keeps the account/provider intact and restarts the daemon. Existing logs in the old folder are left untouched; new logs go to the new folder. Invalid paths are rejected; unavailable configured directories fall back and log a warning.

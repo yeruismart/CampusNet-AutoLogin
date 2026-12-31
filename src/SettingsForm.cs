@@ -91,7 +91,7 @@ namespace CampusNetAutoLogin
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             MinimizeBox = true;
-            ShowIcon = false;
+            ShowIcon = true;
             DoubleBuffered = true;
             try { Icon = Icon.ExtractAssociatedIcon(AppPaths.ExePath); } catch { }
 
