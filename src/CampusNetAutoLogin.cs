@@ -1,6 +1,6 @@
-// CampusNetAutoLogin — 成都信息工程大学校园网自动认证守护
-// Version 1.1: single executable, first-run WinForms setup, selectable provider,
-// DPAPI-protected credentials and silent automatic reconnect.
+﻿// CampusNetAutoLogin — 成都信息工程大学校园网自动认证守护
+// Version 1.2: single executable, first-run WinForms setup, selectable provider,
+// DPAPI-protected credentials, daily local logs and silent automatic reconnect.
 // SPDX-License-Identifier: MIT
 
 using System;
@@ -26,8 +26,8 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("CampusNetAutoLogin")]
 [assembly: AssemblyDescription("Windows 校园网自动认证：首次设置向导 + 静默自动重连")]
 [assembly: AssemblyCompany("CampusNetAutoLogin contributors")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 
 namespace CampusNetAutoLogin
 {
@@ -133,8 +133,18 @@ namespace CampusNetAutoLogin
 
     internal sealed class AppSettings
     {
+        public const int DefaultLogRetentionDays = 7;
+        public const int DefaultLogMaxTotalMB = 20;
         public string Service { get; set; }
         public string ServiceName { get; set; }
+        public int LogRetentionDays { get; set; }
+        public int LogMaxTotalMB { get; set; }
+
+        public AppSettings()
+        {
+            LogRetentionDays = DefaultLogRetentionDays;
+            LogMaxTotalMB = DefaultLogMaxTotalMB;
+        }
     }
 
     internal static class AppPaths
@@ -260,7 +270,21 @@ namespace CampusNetAutoLogin
             var s = new AppSettings();
             s.Service = service.Trim();
             s.ServiceName = string.IsNullOrWhiteSpace(name) ? s.Service : name.Trim();
+            s.LogRetentionDays = ReadIntSetting(d, "logRetentionDays", AppSettings.DefaultLogRetentionDays, 1, 365);
+            s.LogMaxTotalMB = ReadIntSetting(d, "logMaxTotalMB", AppSettings.DefaultLogMaxTotalMB, 1, 1024);
             return s;
+        }
+
+        private static int ReadIntSetting(Dictionary<string, object> d, string key, int fallback, int min, int max)
+        {
+            object raw;
+            if (!d.TryGetValue(key, out raw) || raw == null) return fallback;
+            int value;
+            try { value = Convert.ToInt32(raw, CultureInfo.InvariantCulture); }
+            catch { return fallback; }
+            if (value < min) return min;
+            if (value > max) return max;
+            return value;
         }
 
         public static void SaveSettings(AppSettings settings)
@@ -269,6 +293,8 @@ namespace CampusNetAutoLogin
             var d = new Dictionary<string, object>();
             d["service"] = settings.Service.Trim();
             d["serviceName"] = string.IsNullOrWhiteSpace(settings.ServiceName) ? settings.Service.Trim() : settings.ServiceName.Trim();
+            d["logRetentionDays"] = settings.LogRetentionDays;
+            d["logMaxTotalMB"] = settings.LogMaxTotalMB;
             byte[] bytes = Utf8NoBom.GetBytes(Json.Serialize(d));
             WriteBytesAtomic(AppPaths.SettingsPath, bytes);
         }
@@ -349,7 +375,7 @@ namespace CampusNetAutoLogin
 
     internal static class Program
     {
-        internal const string AppVersion = "1.1.0";
+        internal const string AppVersion = "1.2.0";
         private const string Portal = PortalSession.Portal;
         private const string ConnectivityUrl = "http://www.msftconnecttest.com/connecttest.txt";
         private const string ConnectivityText = "Microsoft Connect Test";
@@ -368,21 +394,7 @@ namespace CampusNetAutoLogin
 
         internal static void Log(string message)
         {
-            try
-            {
-                string path = AppPaths.LogPath;
-                Directory.CreateDirectory(AppPaths.DataDir);
-                if (File.Exists(path) && new FileInfo(path).Length > 2 * 1024 * 1024)
-                {
-                    string old = path + ".old";
-                    if (File.Exists(old)) File.Delete(old);
-                    File.Move(path, old);
-                }
-                File.AppendAllText(path,
-                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + "  " + message + "\r\n",
-                    Utf8NoBom);
-            }
-            catch { }
+            LocalLog.Write(message);
         }
 
         internal static bool IsInternetAvailable()
@@ -743,10 +755,13 @@ namespace CampusNetAutoLogin
 
         private static int RunDaemon(EventWaitHandle stop)
         {
-            Log("startup: pid=" + Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture) + " version=" + AppVersion);
             AppSettings config = null;
+            Exception settingsError = null;
             try { config = ConfigStore.LoadSettings(); }
-            catch (Exception ex) { Log("settings invalid: " + ex.Message); return 1; }
+            catch (Exception ex) { settingsError = ex; }
+            if (config != null) LocalLog.Configure(config.LogRetentionDays, config.LogMaxTotalMB);
+            Log("startup: pid=" + Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture) + " version=" + AppVersion);
+            if (settingsError != null) { Log("settings invalid: " + settingsError.Message); return 1; }
             if (config == null)
             {
                 if (!File.Exists(AppPaths.SettingsPath) && ConfigStore.HasCredentials)
@@ -767,7 +782,7 @@ namespace CampusNetAutoLogin
                 Log("daemon not configured: credentials.dat missing; run CampusNetAutoLogin.exe to complete setup");
                 return 0;
             }
-            Log("daemon config: service=" + config.Service + " (" + config.ServiceName + ")");
+            Log("daemon config: service=" + config.Service + " (" + config.ServiceName + "); logs=" + LocalLog.DirectoryPath + "; keepDays=" + config.LogRetentionDays.ToString(CultureInfo.InvariantCulture) + "; maxMB=" + config.LogMaxTotalMB.ToString(CultureInfo.InvariantCulture));
             bool knownOnline = false;
             bool first = true;
             int backoffSeconds = 10;
@@ -906,7 +921,7 @@ namespace CampusNetAutoLogin
                     if (IsDaemonRunning()) return null;
                     Thread.Sleep(100);
                 }
-                return "后台进程已启动，但没有在限定时间内进入运行状态，请查看 campusnet.log";
+                return "后台进程已启动，但没有在限定时间内进入运行状态，请点击“打开日志文件夹”查看当天日志";
             }
             catch (Exception ex) { return "启动后台服务失败：" + ex.Message; }
         }
@@ -935,9 +950,36 @@ namespace CampusNetAutoLogin
                 string rawFile = Encoding.UTF8.GetString(File.ReadAllBytes(AppPaths.CredPath));
                 if (rawFile.IndexOf("Selftest password", StringComparison.Ordinal) >= 0) throw new Exception("plaintext password appeared in credentials.dat");
                 var s = new AppSettings(); s.Service = "cmcc"; s.ServiceName = "移动";
+                s.LogRetentionDays = 3; s.LogMaxTotalMB = 1;
                 ConfigStore.SaveSettings(s);
                 AppSettings gotS = ConfigStore.LoadSettings();
-                if (gotS.Service != "cmcc" || gotS.ServiceName != "移动") throw new Exception("settings roundtrip failed");
+                if (gotS.Service != "cmcc" || gotS.ServiceName != "移动" || gotS.LogRetentionDays != 3 || gotS.LogMaxTotalMB != 1) throw new Exception("settings roundtrip failed");
+                // v1.1 settings did not contain log fields: defaults must remain compatible.
+                string legacySettings = "{\"service\":\"ctcc\",\"serviceName\":\"\u7535\u4fe1\"}";
+                File.WriteAllText(AppPaths.SettingsPath, legacySettings, Utf8NoBom);
+                AppSettings legacy = ConfigStore.LoadSettings();
+                if (legacy.LogRetentionDays != AppSettings.DefaultLogRetentionDays || legacy.LogMaxTotalMB != AppSettings.DefaultLogMaxTotalMB) throw new Exception("legacy settings log defaults failed");
+                ConfigStore.SaveSettings(s);
+                LocalLog.Configure(s.LogRetentionDays, s.LogMaxTotalMB);
+                string expectedDir = Path.Combine(AppPaths.ExeDirectory, "logs");
+                if (!string.Equals(LocalLog.DirectoryPath, expectedDir, StringComparison.OrdinalIgnoreCase)) throw new Exception("local logs directory is not beside the EXE: " + LocalLog.DirectoryPath);
+                string expired = Path.Combine(LocalLog.DirectoryPath, "campusnet-2000-01-01.log");
+                File.WriteAllText(expired, "expired");
+                File.SetLastWriteTime(expired, DateTime.Now.AddDays(-30));
+                string oldest = Path.Combine(LocalLog.DirectoryPath, "campusnet-selftest-oldest.log");
+                string newer = Path.Combine(LocalLog.DirectoryPath, "campusnet-selftest-newer.log");
+                byte[] blobData = new byte[700000];
+                File.WriteAllBytes(oldest, blobData); File.SetLastWriteTime(oldest, DateTime.Now.AddHours(-2));
+                File.WriteAllBytes(newer, blobData); File.SetLastWriteTime(newer, DateTime.Now.AddHours(-1));
+                Log("selftest: local log policy check");
+                if (!File.Exists(LocalLog.CurrentFilePath)) throw new Exception("daily log file was not created");
+                if (File.Exists(expired)) throw new Exception("expired log was not deleted");
+                if (File.Exists(oldest)) throw new Exception("size cap did not delete the oldest log");
+                if (!File.Exists(newer)) throw new Exception("size cap deleted too much");
+                string written = File.ReadAllText(LocalLog.CurrentFilePath, Utf8NoBom);
+                if (written.IndexOf("selftest: local log policy check", StringComparison.Ordinal) < 0) throw new Exception("daily log content missing");
+                if (written.IndexOf("Selftest password", StringComparison.Ordinal) >= 0) throw new Exception("plaintext password appeared in log");
+                Log("selftest: log path=" + LocalLog.DirectoryPath + "; files=" + Directory.GetFiles(LocalLog.DirectoryPath, "campusnet-*.log").Length.ToString(CultureInfo.InvariantCulture));
                 string sample = "{\"code\":200,\"message\":null,\"data\":[{\"key\":\"电信\",\"value\":\"ctcc\"},{\"key\":\"移动\",\"value\":\"cmcc\"},{\"key\":\"联通\",\"value\":\"unicom\"}]}";
                 List<ProviderOption> opts = ParseServiceOptions(ParseJson(sample));
                 if (opts.Count != 3 || opts[0].Value != "ctcc" || opts[1].Value != "cmcc" || opts[2].Value != "unicom") throw new Exception("provider list parser failed");

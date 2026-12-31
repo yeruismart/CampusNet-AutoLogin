@@ -1,7 +1,8 @@
-// First-run wizard and settings window for CampusNetAutoLogin 1.1.
+﻿// First-run wizard and settings window for CampusNetAutoLogin 1.1.
 // Pure WinForms on .NET Framework 4.x: no extra packages or installer UI script.
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
@@ -31,6 +32,9 @@ namespace CampusNetAutoLogin
         private readonly Button _btnSave = new Button();
         private readonly Button _btnStop = new Button();
         private readonly Button _btnClose = new Button();
+        private readonly NumericUpDown _numLogDays = new NumericUpDown();
+        private readonly NumericUpDown _numLogMaxMB = new NumericUpDown();
+        private readonly Button _btnLogs = new Button();
 
         private LoginFlow _flow;
         private bool _discovered;
@@ -64,7 +68,7 @@ namespace CampusNetAutoLogin
             AutoScaleMode = AutoScaleMode.Dpi;
             Font = new Font("Microsoft YaHei UI", 10F, FontStyle.Regular, GraphicsUnit.Point);
             BackColor = Color.White;
-            ClientSize = new Size(600, 552);
+            ClientSize = new Size(600, 611);
             Text = "校园网自动登录 · 设置";
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedSingle;
@@ -156,7 +160,49 @@ namespace CampusNetAutoLogin
             _chkAutoStart.ForeColor = Ink;
             Controls.Add(_chkAutoStart);
 
-            _lblStatus.Location = new Point(28, 405);
+            var logInfo = new Label();
+            logInfo.Text = "日志仅保存在本机：" + LocalLog.DirectoryPath + "（到期自动清理）";
+            logInfo.AutoSize = false;
+            logInfo.AutoEllipsis = true;
+            logInfo.Location = new Point(28, 397);
+            logInfo.Size = new Size(544, 21);
+            logInfo.Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
+            logInfo.ForeColor = Muted;
+            logInfo.AccessibleName = "本地日志文件夹";
+            Controls.Add(logInfo);
+
+            Controls.Add(MakeLabel("日志保留", 28, 421));
+            _numLogDays.Location = new Point(109, 417);
+            _numLogDays.Size = new Size(60, 28);
+            _numLogDays.Minimum = 1;
+            _numLogDays.Maximum = 365;
+            _numLogDays.Value = AppSettings.DefaultLogRetentionDays;
+            _numLogDays.AccessibleName = "日志保留天数";
+            Controls.Add(_numLogDays);
+            Controls.Add(MakeLabel("天", 175, 421));
+
+            Controls.Add(MakeLabel("最多占用", 220, 421));
+            _numLogMaxMB.Location = new Point(300, 417);
+            _numLogMaxMB.Size = new Size(60, 28);
+            _numLogMaxMB.Minimum = 1;
+            _numLogMaxMB.Maximum = 1024;
+            _numLogMaxMB.Value = AppSettings.DefaultLogMaxTotalMB;
+            _numLogMaxMB.AccessibleName = "日志最多占用 MB";
+            Controls.Add(_numLogMaxMB);
+            Controls.Add(MakeLabel("MB", 366, 421));
+
+            _btnLogs.Text = "打开日志文件夹";
+            _btnLogs.Location = new Point(424, 416);
+            _btnLogs.Size = new Size(148, 30);
+            _btnLogs.FlatStyle = FlatStyle.Flat;
+            _btnLogs.BackColor = Color.FromArgb(237, 245, 253);
+            _btnLogs.ForeColor = Primary;
+            _btnLogs.FlatAppearance.BorderColor = Color.FromArgb(146, 185, 222);
+            _btnLogs.FlatAppearance.BorderSize = 1;
+            _btnLogs.AccessibleName = "打开本地日志文件夹";
+            Controls.Add(_btnLogs);
+
+            _lblStatus.Location = new Point(28, 460);
             _lblStatus.Size = new Size(544, 68);
             _lblStatus.BackColor = Color.FromArgb(247, 250, 253);
             _lblStatus.ForeColor = Muted;
@@ -168,7 +214,7 @@ namespace CampusNetAutoLogin
             Controls.Add(_lblStatus);
 
             _btnStop.Text = "停止后台服务";
-            _btnStop.Location = new Point(28, 485);
+            _btnStop.Location = new Point(28, 541);
             _btnStop.Size = new Size(158, 42);
             _btnStop.ForeColor = Color.FromArgb(130, 48, 48);
             _btnStop.UseVisualStyleBackColor = true;
@@ -176,14 +222,14 @@ namespace CampusNetAutoLogin
             Controls.Add(_btnStop);
 
             _btnClose.Text = "关闭";
-            _btnClose.Location = new Point(196, 485);
+            _btnClose.Location = new Point(196, 541);
             _btnClose.Size = new Size(84, 42);
             _btnClose.UseVisualStyleBackColor = true;
             _btnClose.AccessibleName = "关闭设置窗口";
             Controls.Add(_btnClose);
 
             _btnSave.Text = "保存并登录";
-            _btnSave.Location = new Point(290, 485);
+            _btnSave.Location = new Point(290, 541);
             _btnSave.Size = new Size(282, 42);
             _btnSave.Font = new Font("Microsoft YaHei UI", 10.5F, FontStyle.Bold, GraphicsUnit.Point);
             _btnSave.FlatStyle = FlatStyle.Flat;
@@ -200,6 +246,7 @@ namespace CampusNetAutoLogin
             _btnSave.Click += async delegate { await SaveAsync(); };
             _btnStop.Click += async delegate { await StopDaemonAsync(); };
             _btnClose.Click += delegate { Close(); };
+            _btnLogs.Click += delegate { OpenLogsFolder(); };
             ResumeLayout(false);
             PerformLayout();
         }
@@ -220,6 +267,11 @@ namespace CampusNetAutoLogin
             try { saved = ConfigStore.LoadSettings(); }
             catch (Exception ex) { loadError = ex.Message; }
             _settings = saved;
+            int keepDays = saved != null ? saved.LogRetentionDays : AppSettings.DefaultLogRetentionDays;
+            int maxMB = saved != null ? saved.LogMaxTotalMB : AppSettings.DefaultLogMaxTotalMB;
+            _numLogDays.Value = Math.Max((int)_numLogDays.Minimum, Math.Min((int)_numLogDays.Maximum, keepDays));
+            _numLogMaxMB.Value = Math.Max((int)_numLogMaxMB.Minimum, Math.Min((int)_numLogMaxMB.Maximum, maxMB));
+            LocalLog.Configure((int)_numLogDays.Value, (int)_numLogMaxMB.Value);
 
             if (haveCreds)
             {
@@ -281,6 +333,9 @@ namespace CampusNetAutoLogin
             _txtPass.Enabled = !busy;
             _chkShow.Enabled = !busy;
             _chkAutoStart.Enabled = !busy;
+            _numLogDays.Enabled = !busy;
+            _numLogMaxMB.Enabled = !busy;
+            _btnLogs.Enabled = !busy;
             _btnStop.Enabled = !busy;
             _btnClose.Enabled = !busy;
             _btnDiscover.Enabled = !busy;
@@ -458,8 +513,12 @@ namespace CampusNetAutoLogin
                 var fresh = new AppSettings();
                 fresh.Service = chosen.Value;
                 fresh.ServiceName = chosen.Name;
+                fresh.LogRetentionDays = (int)_numLogDays.Value;
+                fresh.LogMaxTotalMB = (int)_numLogMaxMB.Value;
                 ConfigStore.SaveSettings(fresh);
                 _settings = fresh;
+                LocalLog.Configure(fresh.LogRetentionDays, fresh.LogMaxTotalMB);
+                Program.Log("ui: local log policy keepDays=" + fresh.LogRetentionDays + "; maxMB=" + fresh.LogMaxTotalMB);
             }
             catch (Exception ex) { saveError = ex.Message; }
             if (saveError != null)
@@ -495,7 +554,9 @@ namespace CampusNetAutoLogin
             }
             SetBusy(false);
 
-            string msg = "设置已保存，登录测试成功。\r\n\r\n运营商：" + chosen.Name + " (" + chosen.Value + ")\r\n开机自启：" + (_chkAutoStart.Checked ? "已启用" : "未启用");
+            string msg = "设置已保存，登录测试成功。\r\n\r\n运营商：" + chosen.Name + " (" + chosen.Value + ")\r\n开机自启：" + (_chkAutoStart.Checked ? "已启用" : "未启用")
+                + "\r\n日志目录：" + LocalLog.DirectoryPath
+                + "\r\n日志保留：" + _settings.LogRetentionDays + " 天，最多占用 " + _settings.LogMaxTotalMB + " MB（仅保存在本机）";
             if (warning == null)
             {
                 msg += "\r\n后台服务：已启动\r\n\r\n关闭此窗口后，程序会在后台静默运行；掉线后自动重连。";
@@ -510,6 +571,20 @@ namespace CampusNetAutoLogin
                 SetStatus("设置已保存，但有一条提示：" + warning, Warn);
                 Program.Log("ui: settings saved with warning: " + warning);
                 MessageBox.Show(this, msg, "设置已保存（有提示）", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        private void OpenLogsFolder()
+        {
+            try
+            {
+                string dir = LocalLog.DirectoryPath;
+                Directory.CreateDirectory(dir);
+                Process.Start("explorer.exe", "\"" + dir + "\"");
+            }
+            catch (Exception ex)
+            {
+                SetStatus("无法打开日志文件夹：" + ex.Message + "\r\n路径：" + LocalLog.DirectoryPath, Bad);
             }
         }
 
@@ -531,7 +606,7 @@ namespace CampusNetAutoLogin
             }
             else
             {
-                SetStatus("未能在限定时间内停止后台服务。请稍后再试，或查看安装目录中的 campusnet.log。", Bad);
+                SetStatus("未能在限定时间内停止后台服务。请稍后再试，或点击“打开日志文件夹”查看当天日志。", Bad);
             }
         }
 
