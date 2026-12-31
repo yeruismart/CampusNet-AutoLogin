@@ -1,0 +1,26 @@
+# Runtime secrets and logs
+credentials.dat
+credentials.dat.tmp
+*.log
+campusnet.log*
+
+# Build outputs
+dist/
+bin/
+obj/
+*.exe
+*.pdb
+
+# Local editors / OS
+.vs/
+.vscode/
+*.user
+Thumbs.db
+desktop.ini
+
+# Local diagnostics (never part of this repository)
+_tools/
+_diag*/
+_portal_assets/
+portal_*.json
+*.lnk
