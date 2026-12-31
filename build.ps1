@@ -1,4 +1,4 @@
-﻿#requires -Version 5.1
+#requires -Version 5.1
 <#
 .SYNOPSIS
     Build CampusNetAutoLogin.exe with the C# compiler that ships with Windows/.NET Framework.
@@ -49,6 +49,8 @@ $arguments = @(
     '/r:System.Core.dll',
     '/r:System.Web.Extensions.dll',
     '/r:System.Security.dll',
+    '/r:System.IO.Compression.dll',
+    '/r:System.IO.Compression.FileSystem.dll',
     '/r:System.Windows.Forms.dll',
     '/r:System.Drawing.dll',
     ('/out:' + $tempExe)

@@ -1,6 +1,6 @@
-﻿// CampusNetAutoLogin — 成都信息工程大学校园网自动认证守护
-// Version 1.2: single executable, first-run WinForms setup, selectable provider,
-// DPAPI-protected credentials, daily local logs and silent automatic reconnect.
+// CampusNetAutoLogin — 成都信息工程大学校园网自动认证守护
+// Version 1.3: single executable, first-run WinForms setup, selectable provider,
+// DPAPI-protected credentials, configurable local logs/ZIP export and silent automatic reconnect.
 // SPDX-License-Identifier: MIT
 
 using System;
@@ -9,6 +9,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Cache;
 using System.Net.NetworkInformation;
@@ -26,8 +27,8 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("CampusNetAutoLogin")]
 [assembly: AssemblyDescription("Windows 校园网自动认证：首次设置向导 + 静默自动重连")]
 [assembly: AssemblyCompany("CampusNetAutoLogin contributors")]
-[assembly: AssemblyVersion("1.2.0.0")]
-[assembly: AssemblyFileVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyFileVersion("1.3.0.0")]
 
 namespace CampusNetAutoLogin
 {
@@ -139,11 +140,14 @@ namespace CampusNetAutoLogin
         public string ServiceName { get; set; }
         public int LogRetentionDays { get; set; }
         public int LogMaxTotalMB { get; set; }
+        // Empty means the default logs folder beside the executable.
+        public string LogDirectory { get; set; }
 
         public AppSettings()
         {
             LogRetentionDays = DefaultLogRetentionDays;
             LogMaxTotalMB = DefaultLogMaxTotalMB;
+            LogDirectory = "";
         }
     }
 
@@ -272,6 +276,8 @@ namespace CampusNetAutoLogin
             s.ServiceName = string.IsNullOrWhiteSpace(name) ? s.Service : name.Trim();
             s.LogRetentionDays = ReadIntSetting(d, "logRetentionDays", AppSettings.DefaultLogRetentionDays, 1, 365);
             s.LogMaxTotalMB = ReadIntSetting(d, "logMaxTotalMB", AppSettings.DefaultLogMaxTotalMB, 1, 1024);
+            object rawDir;
+            s.LogDirectory = d.TryGetValue("logDirectory", out rawDir) && rawDir != null ? Convert.ToString(rawDir).Trim() : "";
             return s;
         }
 
@@ -295,6 +301,7 @@ namespace CampusNetAutoLogin
             d["serviceName"] = string.IsNullOrWhiteSpace(settings.ServiceName) ? settings.Service.Trim() : settings.ServiceName.Trim();
             d["logRetentionDays"] = settings.LogRetentionDays;
             d["logMaxTotalMB"] = settings.LogMaxTotalMB;
+            d["logDirectory"] = settings.LogDirectory == null ? "" : settings.LogDirectory.Trim();
             byte[] bytes = Utf8NoBom.GetBytes(Json.Serialize(d));
             WriteBytesAtomic(AppPaths.SettingsPath, bytes);
         }
@@ -375,7 +382,7 @@ namespace CampusNetAutoLogin
 
     internal static class Program
     {
-        internal const string AppVersion = "1.2.0";
+        internal const string AppVersion = "1.3.0";
         private const string Portal = PortalSession.Portal;
         private const string ConnectivityUrl = "http://www.msftconnecttest.com/connecttest.txt";
         private const string ConnectivityText = "Microsoft Connect Test";
@@ -759,7 +766,7 @@ namespace CampusNetAutoLogin
             Exception settingsError = null;
             try { config = ConfigStore.LoadSettings(); }
             catch (Exception ex) { settingsError = ex; }
-            if (config != null) LocalLog.Configure(config.LogRetentionDays, config.LogMaxTotalMB);
+            if (config != null) LocalLog.Configure(config.LogRetentionDays, config.LogMaxTotalMB, config.LogDirectory);
             Log("startup: pid=" + Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture) + " version=" + AppVersion);
             if (settingsError != null) { Log("settings invalid: " + settingsError.Message); return 1; }
             if (config == null)
@@ -783,6 +790,7 @@ namespace CampusNetAutoLogin
                 return 0;
             }
             Log("daemon config: service=" + config.Service + " (" + config.ServiceName + "); logs=" + LocalLog.DirectoryPath + "; keepDays=" + config.LogRetentionDays.ToString(CultureInfo.InvariantCulture) + "; maxMB=" + config.LogMaxTotalMB.ToString(CultureInfo.InvariantCulture));
+            if (LocalLog.IsUsingFallback) Log("logs warning: configured directory unavailable; using fallback=" + LocalLog.DirectoryPath);
             bool knownOnline = false;
             bool first = true;
             int backoffSeconds = 10;
@@ -934,6 +942,20 @@ namespace CampusNetAutoLogin
             return value;
         }
 
+        // Maintenance entry point: export the configured folder without opening the UI.
+        private static int RunExportLogs(string destination)
+        {
+            try
+            {
+                AppSettings cfg = ConfigStore.LoadSettings();
+                if (cfg != null) LocalLog.Configure(cfg.LogRetentionDays, cfg.LogMaxTotalMB, cfg.LogDirectory);
+                LogExportResult result = LocalLog.ExportToZip(destination);
+                Log("export: success; files=" + result.FileCount.ToString(CultureInfo.InvariantCulture) + "; bytes=" + result.ArchiveBytes.ToString(CultureInfo.InvariantCulture) + "; destination=" + result.ArchivePath);
+                return 0;
+            }
+            catch (Exception ex) { Log("export: failed: " + ex.Message); return 1; }
+        }
+
         private static int RunSelfTest()
         {
             string resultPath = Path.Combine(AppPaths.DataDir, "selftest-result.txt");
@@ -953,14 +975,19 @@ namespace CampusNetAutoLogin
                 s.LogRetentionDays = 3; s.LogMaxTotalMB = 1;
                 ConfigStore.SaveSettings(s);
                 AppSettings gotS = ConfigStore.LoadSettings();
-                if (gotS.Service != "cmcc" || gotS.ServiceName != "移动" || gotS.LogRetentionDays != 3 || gotS.LogMaxTotalMB != 1) throw new Exception("settings roundtrip failed");
+                if (gotS.Service != "cmcc" || gotS.ServiceName != "移动" || gotS.LogRetentionDays != 3 || gotS.LogMaxTotalMB != 1 || gotS.LogDirectory != "") throw new Exception("settings roundtrip failed");
                 // v1.1 settings did not contain log fields: defaults must remain compatible.
                 string legacySettings = "{\"service\":\"ctcc\",\"serviceName\":\"\u7535\u4fe1\"}";
                 File.WriteAllText(AppPaths.SettingsPath, legacySettings, Utf8NoBom);
                 AppSettings legacy = ConfigStore.LoadSettings();
-                if (legacy.LogRetentionDays != AppSettings.DefaultLogRetentionDays || legacy.LogMaxTotalMB != AppSettings.DefaultLogMaxTotalMB) throw new Exception("legacy settings log defaults failed");
+                if (legacy.LogRetentionDays != AppSettings.DefaultLogRetentionDays || legacy.LogMaxTotalMB != AppSettings.DefaultLogMaxTotalMB || legacy.LogDirectory != "") throw new Exception("legacy settings log defaults failed");
+                string normalized, dirError;
+                if (LocalLog.TryNormalizeDirectory("relative-logs", out normalized, out dirError)) throw new Exception("relative log path should be rejected");
+                string notADir = Path.Combine(AppPaths.DataDir, "not-a-directory.txt");
+                File.WriteAllText(notADir, "file");
+                if (LocalLog.TryNormalizeDirectory(notADir, out normalized, out dirError)) throw new Exception("existing file should be rejected as a log directory");
                 ConfigStore.SaveSettings(s);
-                LocalLog.Configure(s.LogRetentionDays, s.LogMaxTotalMB);
+                LocalLog.Configure(s.LogRetentionDays, s.LogMaxTotalMB, s.LogDirectory);
                 string expectedDir = Path.Combine(AppPaths.ExeDirectory, "logs");
                 if (!string.Equals(LocalLog.DirectoryPath, expectedDir, StringComparison.OrdinalIgnoreCase)) throw new Exception("local logs directory is not beside the EXE: " + LocalLog.DirectoryPath);
                 string expired = Path.Combine(LocalLog.DirectoryPath, "campusnet-2000-01-01.log");
@@ -980,6 +1007,46 @@ namespace CampusNetAutoLogin
                 if (written.IndexOf("selftest: local log policy check", StringComparison.Ordinal) < 0) throw new Exception("daily log content missing");
                 if (written.IndexOf("Selftest password", StringComparison.Ordinal) >= 0) throw new Exception("plaintext password appeared in log");
                 Log("selftest: log path=" + LocalLog.DirectoryPath + "; files=" + Directory.GetFiles(LocalLog.DirectoryPath, "campusnet-*.log").Length.ToString(CultureInfo.InvariantCulture));
+                // ZIP export must include only managed logs plus its manifest, never credentials or settings.
+                string exportZip = Path.Combine(AppPaths.DataDir, "export-test.zip");
+                LogExportResult exported = LocalLog.ExportToZip(exportZip);
+                if (!File.Exists(exportZip) || exported.FileCount < 1 || exported.ArchiveBytes != new FileInfo(exportZip).Length) throw new Exception("log export result invalid");
+                using (ZipArchive archive = ZipFile.OpenRead(exportZip))
+                {
+                    bool hasInfo = false, hasDaily = false;
+                    foreach (ZipArchiveEntry entry in archive.Entries)
+                    {
+                        if (entry.FullName.IndexOf("credentials", StringComparison.OrdinalIgnoreCase) >= 0 || entry.FullName.IndexOf("settings", StringComparison.OrdinalIgnoreCase) >= 0) throw new Exception("sensitive file included in export");
+                        if (entry.FullName == "export-info.txt") hasInfo = true;
+                        if (entry.FullName.StartsWith("campusnet-", StringComparison.OrdinalIgnoreCase) && entry.FullName.EndsWith(".log", StringComparison.OrdinalIgnoreCase)) hasDaily = true;
+                        using (var reader = new StreamReader(entry.Open(), Encoding.UTF8))
+                        {
+                            string contents = reader.ReadToEnd();
+                            if (contents.IndexOf("Selftest password", StringComparison.Ordinal) >= 0) throw new Exception("plaintext password appeared in exported log");
+                        }
+                    }
+                    if (!hasInfo || !hasDaily) throw new Exception("export archive is missing its manifest or logs");
+                }
+                // Save an explicit folder and confirm both persistence and actual writes there.
+                string customLogDir = Path.Combine(AppPaths.DataDir, "custom-logs");
+                if (!LocalLog.TryNormalizeDirectory(((char)34).ToString() + customLogDir + ((char)34).ToString(), out normalized, out dirError) || !string.Equals(normalized, customLogDir, StringComparison.OrdinalIgnoreCase)) throw new Exception("custom log directory normalization failed: " + dirError);
+                s.LogDirectory = customLogDir;
+                ConfigStore.SaveSettings(s);
+                AppSettings customSettings = ConfigStore.LoadSettings();
+                if (!string.Equals(customSettings.LogDirectory, customLogDir, StringComparison.OrdinalIgnoreCase)) throw new Exception("custom log directory did not persist");
+                LocalLog.Configure(customSettings.LogRetentionDays, customSettings.LogMaxTotalMB, customSettings.LogDirectory);
+                Log("selftest: custom log directory check");
+                if (!string.Equals(LocalLog.DirectoryPath, customLogDir, StringComparison.OrdinalIgnoreCase) || !File.Exists(LocalLog.CurrentFilePath)) throw new Exception("custom log directory was not used");
+                if (File.ReadAllText(LocalLog.CurrentFilePath, Utf8NoBom).IndexOf("selftest: custom log directory check", StringComparison.Ordinal) < 0) throw new Exception("custom log content missing");
+                string customZip = Path.Combine(AppPaths.DataDir, "custom-export-test.zip");
+                LogExportResult customExport = LocalLog.ExportToZip(customZip);
+                using (ZipArchive archive = ZipFile.OpenRead(customZip))
+                {
+                    string activeName = Path.GetFileName(LocalLog.CurrentFilePath);
+                    bool foundActive = false;
+                    foreach (ZipArchiveEntry entry in archive.Entries) if (entry.FullName == activeName) foundActive = true;
+                    if (!foundActive || customExport.FileCount < 1) throw new Exception("custom folder export did not include its active log");
+                }
                 string sample = "{\"code\":200,\"message\":null,\"data\":[{\"key\":\"电信\",\"value\":\"ctcc\"},{\"key\":\"移动\",\"value\":\"cmcc\"},{\"key\":\"联通\",\"value\":\"unicom\"}]}";
                 List<ProviderOption> opts = ParseServiceOptions(ParseJson(sample));
                 if (opts.Count != 3 || opts[0].Value != "ctcc" || opts[1].Value != "cmcc" || opts[2].Value != "unicom") throw new Exception("provider list parser failed");
@@ -1012,6 +1079,8 @@ namespace CampusNetAutoLogin
             bool daemon = false, probe = false, selfTest = false, preview = false, previewOptions = false;
             bool settings = false;
             bool loginOnce = false;
+            bool exportLogs = false;
+            string exportPath = null;
             string loginOnceService = "ctcc";
             string previewPath = null;
             for (int i = 0; i < args.Length; i++)
@@ -1023,10 +1092,12 @@ namespace CampusNetAutoLogin
                 else if (args[i] == "--ui-preview" && i + 1 < args.Length) { preview = true; previewPath = args[i + 1]; i++; }
                 else if (args[i] == "--ui-preview-options") previewOptions = true;
                 else if (args[i] == "--login-once" && i + 1 < args.Length) { loginOnce = true; loginOnceService = args[i + 1]; i++; }
+                else if (args[i] == "--export-logs" && i + 1 < args.Length) { exportLogs = true; exportPath = args[i + 1]; i++; }
                 else if (args[i] == "--data-dir") i++;
             }
             ServicePointManager.Expect100Continue = false;
             if (selfTest) return RunSelfTest();
+            if (exportLogs) return RunExportLogs(exportPath);
             if (probe)
             {
                 Log("probe: workflow check only; no serviceLogin will be called");

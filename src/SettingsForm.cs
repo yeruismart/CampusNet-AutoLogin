@@ -1,4 +1,4 @@
-﻿// First-run wizard and settings window for CampusNetAutoLogin 1.1.
+﻿// First-run wizard and settings window for CampusNetAutoLogin 1.3.
 // Pure WinForms on .NET Framework 4.x: no extra packages or installer UI script.
 using System;
 using System.Collections.Generic;
@@ -35,11 +35,18 @@ namespace CampusNetAutoLogin
         private readonly NumericUpDown _numLogDays = new NumericUpDown();
         private readonly NumericUpDown _numLogMaxMB = new NumericUpDown();
         private readonly Button _btnLogs = new Button();
+        private readonly TextBox _txtLogDir = new TextBox();
+        private readonly Button _btnBrowseLogs = new Button();
+        private readonly Button _btnDefaultLogs = new Button();
+        private readonly Button _btnApplyLogs = new Button();
+        private readonly Button _btnExportLogs = new Button();
+        private readonly Label _lblLogInfo = new Label();
 
         private LoginFlow _flow;
         private bool _discovered;
         private bool _busy;
         private bool _loading = true;
+        private bool _settingLogDirectoryText;
         private AppSettings _settings;
         private string _preferredValue;
 
@@ -61,6 +68,16 @@ namespace CampusNetAutoLogin
             return l;
         }
 
+        private static void StyleSecondaryButton(Button button, string accessibleName)
+        {
+            button.FlatStyle = FlatStyle.Flat;
+            button.BackColor = Color.FromArgb(237, 245, 253);
+            button.ForeColor = Primary;
+            button.FlatAppearance.BorderColor = Color.FromArgb(146, 185, 222);
+            button.FlatAppearance.BorderSize = 1;
+            button.AccessibleName = accessibleName;
+        }
+
         private void BuildUi()
         {
             SuspendLayout();
@@ -68,7 +85,7 @@ namespace CampusNetAutoLogin
             AutoScaleMode = AutoScaleMode.Dpi;
             Font = new Font("Microsoft YaHei UI", 10F, FontStyle.Regular, GraphicsUnit.Point);
             BackColor = Color.White;
-            ClientSize = new Size(600, 611);
+            ClientSize = new Size(600, 696);
             Text = "校园网自动登录 · 设置";
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedSingle;
@@ -160,49 +177,78 @@ namespace CampusNetAutoLogin
             _chkAutoStart.ForeColor = Ink;
             Controls.Add(_chkAutoStart);
 
-            var logInfo = new Label();
-            logInfo.Text = "日志仅保存在本机：" + LocalLog.DirectoryPath + "（到期自动清理）";
-            logInfo.AutoSize = false;
-            logInfo.AutoEllipsis = true;
-            logInfo.Location = new Point(28, 397);
-            logInfo.Size = new Size(544, 21);
-            logInfo.Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
-            logInfo.ForeColor = Muted;
-            logInfo.AccessibleName = "本地日志文件夹";
-            Controls.Add(logInfo);
+            _lblLogInfo.Text = "日志仅保存在本机，不上传。更改目录后，新日志写入新位置，旧日志留在原目录。";
+            _lblLogInfo.AutoSize = false;
+            _lblLogInfo.Location = new Point(28, 397);
+            _lblLogInfo.Size = new Size(544, 22);
+            _lblLogInfo.Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
+            _lblLogInfo.ForeColor = Muted;
+            _lblLogInfo.AccessibleName = "本地日志说明";
+            Controls.Add(_lblLogInfo);
 
-            Controls.Add(MakeLabel("日志保留", 28, 421));
-            _numLogDays.Location = new Point(109, 417);
-            _numLogDays.Size = new Size(60, 28);
+            Controls.Add(MakeLabel("日志目录", 28, 427));
+            _txtLogDir.Location = new Point(94, 422);
+            _txtLogDir.Size = new Size(386, 30);
+            _txtLogDir.Font = new Font("Microsoft YaHei UI", 9.5F, FontStyle.Regular, GraphicsUnit.Point);
+            _txtLogDir.MaxLength = 32000;
+            _txtLogDir.AccessibleName = "日志保存目录（仅本机）";
+            Controls.Add(_txtLogDir);
+            _btnBrowseLogs.Text = "浏览…";
+            _btnBrowseLogs.Location = new Point(486, 421);
+            _btnBrowseLogs.Size = new Size(86, 32);
+            StyleSecondaryButton(_btnBrowseLogs, "浏览并选择日志保存目录");
+            Controls.Add(_btnBrowseLogs);
+
+            Controls.Add(MakeLabel("日志保留", 28, 467));
+            _numLogDays.Location = new Point(100, 462);
+            _numLogDays.Size = new Size(58, 28);
             _numLogDays.Minimum = 1;
             _numLogDays.Maximum = 365;
             _numLogDays.Value = AppSettings.DefaultLogRetentionDays;
             _numLogDays.AccessibleName = "日志保留天数";
             Controls.Add(_numLogDays);
-            Controls.Add(MakeLabel("天", 175, 421));
+            Controls.Add(MakeLabel("天", 162, 467));
 
-            Controls.Add(MakeLabel("最多占用", 220, 421));
-            _numLogMaxMB.Location = new Point(300, 417);
-            _numLogMaxMB.Size = new Size(60, 28);
+            Controls.Add(MakeLabel("最多占用", 208, 467));
+            _numLogMaxMB.Location = new Point(288, 462);
+            _numLogMaxMB.Size = new Size(58, 28);
             _numLogMaxMB.Minimum = 1;
             _numLogMaxMB.Maximum = 1024;
             _numLogMaxMB.Value = AppSettings.DefaultLogMaxTotalMB;
             _numLogMaxMB.AccessibleName = "日志最多占用 MB";
             Controls.Add(_numLogMaxMB);
-            Controls.Add(MakeLabel("MB", 366, 421));
+            Controls.Add(MakeLabel("MB", 350, 467));
 
-            _btnLogs.Text = "打开日志文件夹";
-            _btnLogs.Location = new Point(424, 416);
-            _btnLogs.Size = new Size(148, 30);
-            _btnLogs.FlatStyle = FlatStyle.Flat;
-            _btnLogs.BackColor = Color.FromArgb(237, 245, 253);
-            _btnLogs.ForeColor = Primary;
-            _btnLogs.FlatAppearance.BorderColor = Color.FromArgb(146, 185, 222);
-            _btnLogs.FlatAppearance.BorderSize = 1;
-            _btnLogs.AccessibleName = "打开本地日志文件夹";
+            _btnLogs.Text = "打开日志目录";
+            _btnLogs.Location = new Point(28, 500);
+            _btnLogs.Size = new Size(130, 32);
+            StyleSecondaryButton(_btnLogs, "打开当前实际使用的本地日志文件夹");
             Controls.Add(_btnLogs);
 
-            _lblStatus.Location = new Point(28, 460);
+            _btnExportLogs.Text = "导出日志…";
+            _btnExportLogs.Location = new Point(164, 500);
+            _btnExportLogs.Size = new Size(124, 32);
+            StyleSecondaryButton(_btnExportLogs, "导出本地日志为 ZIP 压缩包");
+            Controls.Add(_btnExportLogs);
+
+            _btnDefaultLogs.Text = "恢复默认目录";
+            _btnDefaultLogs.Location = new Point(294, 500);
+            _btnDefaultLogs.Size = new Size(130, 32);
+            StyleSecondaryButton(_btnDefaultLogs, "填入默认日志目录，尚不生效");
+            Controls.Add(_btnDefaultLogs);
+
+            _btnApplyLogs.Text = "应用日志设置";
+            _btnApplyLogs.Location = new Point(430, 500);
+            _btnApplyLogs.Size = new Size(142, 32);
+            _btnApplyLogs.FlatStyle = FlatStyle.Flat;
+            _btnApplyLogs.BackColor = Color.FromArgb(219, 235, 250);
+            _btnApplyLogs.ForeColor = Primary;
+            _btnApplyLogs.FlatAppearance.BorderColor = Primary;
+            _btnApplyLogs.FlatAppearance.BorderSize = 1;
+            _btnApplyLogs.AccessibleName = "应用并保存日志目录与保留策略，重启后台服务";
+            Controls.Add(_btnApplyLogs);
+
+            _lblStatus.Location = new Point(28, 545);
             _lblStatus.Size = new Size(544, 68);
             _lblStatus.BackColor = Color.FromArgb(247, 250, 253);
             _lblStatus.ForeColor = Muted;
@@ -214,7 +260,7 @@ namespace CampusNetAutoLogin
             Controls.Add(_lblStatus);
 
             _btnStop.Text = "停止后台服务";
-            _btnStop.Location = new Point(28, 541);
+            _btnStop.Location = new Point(28, 626);
             _btnStop.Size = new Size(158, 42);
             _btnStop.ForeColor = Color.FromArgb(130, 48, 48);
             _btnStop.UseVisualStyleBackColor = true;
@@ -222,14 +268,14 @@ namespace CampusNetAutoLogin
             Controls.Add(_btnStop);
 
             _btnClose.Text = "关闭";
-            _btnClose.Location = new Point(196, 541);
+            _btnClose.Location = new Point(196, 626);
             _btnClose.Size = new Size(84, 42);
             _btnClose.UseVisualStyleBackColor = true;
             _btnClose.AccessibleName = "关闭设置窗口";
             Controls.Add(_btnClose);
 
             _btnSave.Text = "保存并登录";
-            _btnSave.Location = new Point(290, 541);
+            _btnSave.Location = new Point(290, 626);
             _btnSave.Size = new Size(282, 42);
             _btnSave.Font = new Font("Microsoft YaHei UI", 10.5F, FontStyle.Bold, GraphicsUnit.Point);
             _btnSave.FlatStyle = FlatStyle.Flat;
@@ -247,6 +293,11 @@ namespace CampusNetAutoLogin
             _btnStop.Click += async delegate { await StopDaemonAsync(); };
             _btnClose.Click += delegate { Close(); };
             _btnLogs.Click += delegate { OpenLogsFolder(); };
+            _btnExportLogs.Click += async delegate { await ExportLogsAsync(); };
+            _btnBrowseLogs.Click += delegate { BrowseLogDirectory(); };
+            _btnDefaultLogs.Click += delegate { RestoreDefaultLogDirectory(); };
+            _btnApplyLogs.Click += async delegate { await ApplyLogSettingsAsync(); };
+            _txtLogDir.TextChanged += OnLogDirectoryTextChanged;
             ResumeLayout(false);
             PerformLayout();
         }
@@ -271,7 +322,10 @@ namespace CampusNetAutoLogin
             int maxMB = saved != null ? saved.LogMaxTotalMB : AppSettings.DefaultLogMaxTotalMB;
             _numLogDays.Value = Math.Max((int)_numLogDays.Minimum, Math.Min((int)_numLogDays.Maximum, keepDays));
             _numLogMaxMB.Value = Math.Max((int)_numLogMaxMB.Minimum, Math.Min((int)_numLogMaxMB.Maximum, maxMB));
-            LocalLog.Configure((int)_numLogDays.Value, (int)_numLogMaxMB.Value);
+            string initialLogDir = saved != null && !string.IsNullOrWhiteSpace(saved.LogDirectory) ? saved.LogDirectory : LocalLog.DefaultDirectoryPath;
+            SetLogDirectoryText(initialLogDir);
+            LocalLog.Configure((int)_numLogDays.Value, (int)_numLogMaxMB.Value, initialLogDir);
+            RefreshLogInfo();
 
             if (haveCreds)
             {
@@ -299,6 +353,193 @@ namespace CampusNetAutoLogin
                     SetStatus("检测到无法读取的运营商设置：" + loadError + "。请重新填写账号密码并读取运营商。", Bad);
                 else
                     SetStatus("请填写校园网账号和密码，然后点击“读取可用运营商”。程序会先验证账号，并读取门户当前实际提供的运营商列表。", Muted);
+            }
+        }
+
+        private void SetLogDirectoryText(string text)
+        {
+            _settingLogDirectoryText = true;
+            try { _txtLogDir.Text = text ?? ""; }
+            finally { _settingLogDirectoryText = false; }
+        }
+
+        private void RefreshLogInfo()
+        {
+            if (LocalLog.IsUsingFallback)
+            {
+                _lblLogInfo.Text = "所设日志目录当前不可写，实际回退到：" + LocalLog.DirectoryPath + "。请更换目录后再应用。";
+                _lblLogInfo.ForeColor = Warn;
+            }
+            else
+            {
+                _lblLogInfo.Text = "日志仅保存在本机，不上传。更改目录后，新日志写入新位置，旧日志留在原目录。";
+                _lblLogInfo.ForeColor = Muted;
+            }
+        }
+
+        private void MarkLogDirectoryPending()
+        {
+            _lblLogInfo.Text = "日志目录已修改，尚未生效。点击“应用日志设置”保存并切换（不影响账号和服务配置）。";
+            _lblLogInfo.ForeColor = Warn;
+            if (!_busy) SetStatus("日志目录文字已变化，尚未应用。确认路径后点击“应用日志设置”。", Muted);
+        }
+
+        private void OnLogDirectoryTextChanged(object sender, EventArgs e)
+        {
+            if (_settingLogDirectoryText || _loading) return;
+            MarkLogDirectoryPending();
+        }
+
+        private void BrowseLogDirectory()
+        {
+            if (_busy) return;
+            using (var dlg = new FolderBrowserDialog())
+            {
+                dlg.Description = "选择日志保存目录（仅保存在本机，不上传）";
+                dlg.ShowNewFolderButton = true;
+                try
+                {
+                    string seed = Environment.ExpandEnvironmentVariables(_txtLogDir.Text.Trim().Trim('"').Trim());
+                    while (!string.IsNullOrEmpty(seed) && !Directory.Exists(seed))
+                    {
+                        string parent = Path.GetDirectoryName(seed);
+                        if (string.IsNullOrEmpty(parent) || string.Equals(parent, seed, StringComparison.OrdinalIgnoreCase)) { seed = ""; break; }
+                        seed = parent;
+                    }
+                    if (!string.IsNullOrEmpty(seed)) dlg.SelectedPath = seed;
+                }
+                catch { }
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                SetLogDirectoryText(dlg.SelectedPath);
+                MarkLogDirectoryPending();
+            }
+        }
+
+        private void RestoreDefaultLogDirectory()
+        {
+            if (_busy) return;
+            SetLogDirectoryText(LocalLog.DefaultDirectoryPath);
+            MarkLogDirectoryPending();
+        }
+
+        private async Task ApplyLogSettingsAsync()
+        {
+            if (_busy) return;
+            if (_settings == null)
+            {
+                SetStatus("还没有可用的账号与运营商配置。请先填写账号、密码，读取运营商并点击“保存并登录”；日志设置会一并保存。", Bad);
+                return;
+            }
+            string normalized, error;
+            if (!LocalLog.TryNormalizeDirectory(_txtLogDir.Text, out normalized, out error))
+            {
+                SetStatus("日志目录不可用：" + error, Bad);
+                return;
+            }
+            int days = (int)_numLogDays.Value;
+            int maxMB = (int)_numLogMaxMB.Value;
+            string oldDir = LocalLog.DirectoryPath;
+            SetLogDirectoryText(normalized);
+            SetBusy(true);
+            SetStatus("正在保存日志目录与保留设置并重启后台服务，请稍候……", Muted);
+            bool saved = false;
+            string failure = null;
+            string warning = null;
+            string newDir = normalized;
+            try
+            {
+                var fresh = new AppSettings();
+                fresh.Service = _settings.Service;
+                fresh.ServiceName = _settings.ServiceName;
+                fresh.LogRetentionDays = days;
+                fresh.LogMaxTotalMB = maxMB;
+                fresh.LogDirectory = normalized;
+                Program.Log("ui: applying local log settings: dir=" + normalized + "; keepDays=" + days + "; maxMB=" + maxMB + "; previousDir=" + oldDir);
+                ConfigStore.SaveSettings(fresh);
+                LocalLog.Configure(days, maxMB, normalized);
+                _settings = fresh;
+                newDir = LocalLog.DirectoryPath;
+                saved = true;
+                Program.Log("ui: local log settings saved; logs=" + newDir + "; keepDays=" + days + "; maxMB=" + maxMB);
+            }
+            catch (Exception ex) { failure = ex.Message; }
+            if (saved)
+            {
+                if (LocalLog.IsUsingFallback) warning = "所设目录不可写，实际回退到：" + LocalLog.DirectoryPath;
+                try
+                {
+                    string daemonWarning = await Task.Run(delegate
+                    {
+                        if (!Program.StopDaemonForRestart(8000)) return "未能停止旧的后台服务，请稍后再试。";
+                        return Program.StartDaemonAndVerify(4000);
+                    });
+                    if (daemonWarning != null) warning = warning == null ? daemonWarning : warning + "\r\n" + daemonWarning;
+                }
+                catch (Exception ex) { warning = warning == null ? ("重启后台服务失败：" + ex.Message) : warning + "\r\n重启后台服务失败：" + ex.Message; }
+            }
+            SetBusy(false);
+            RefreshLogInfo();
+            if (failure != null)
+            {
+                SetStatus("保存日志设置失败：" + failure, Bad);
+                Program.Log("ui: saving local log settings failed: " + failure);
+                MessageBox.Show(this, "日志设置没有保存成功。\r\n\r\n" + failure + "\r\n\r\n原有设置仍保持不变。", "日志设置未保存", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+            if (warning != null)
+            {
+                SetStatus("日志设置已保存，但应用时出现提示：" + warning, Warn);
+                Program.Log("ui: local log settings saved with warning: " + warning);
+                MessageBox.Show(this, "日志设置已保存，但应用时出现提示：\r\n\r\n" + warning + "\r\n\r\n日志目录：" + newDir + "\r\n保留：" + days + " 天，最多占用 " + maxMB + " MB\r\n\r\n请稍后重试，或重新打开本程序检查后台服务。", "日志设置（有提示）", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            bool dirChanged = !string.Equals(Path.GetFullPath(oldDir).TrimEnd('\\'), Path.GetFullPath(newDir).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+            string msg = "日志设置已保存并生效。\r\n\r\n日志目录：" + newDir + "\r\n保留：" + days + " 天，最多占用 " + maxMB + " MB\r\n后台服务：已重启，账号与运营商设置未改变";
+            if (dirChanged) msg += "\r\n\r\n新日志将写入新目录。旧目录中已有的日志保留在原处，不会自动迁移或删除。";
+            SetStatus("日志设置已应用。目录：" + newDir + "；保留 " + days + " 天，最多 " + maxMB + " MB。", Good);
+            Program.Log("ui: local log settings applied; logs=" + newDir + "; keepDays=" + days + "; maxMB=" + maxMB);
+            MessageBox.Show(this, msg, "日志设置已保存", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+
+        private async Task ExportLogsAsync()
+        {
+            if (_busy) return;
+            using (var dlg = new SaveFileDialog())
+            {
+                dlg.Title = "导出本地日志（仅本机，不上传）";
+                dlg.Filter = "ZIP 压缩包 (*.zip)|*.zip";
+                dlg.DefaultExt = "zip";
+                dlg.AddExtension = true;
+                dlg.OverwritePrompt = true;
+                try
+                {
+                    string initial = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+                    if (string.IsNullOrEmpty(initial) || !Directory.Exists(initial)) initial = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+                    if (!string.IsNullOrEmpty(initial) && Directory.Exists(initial)) dlg.InitialDirectory = initial;
+                }
+                catch { }
+                dlg.FileName = "CampusNetLogs-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".zip";
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                string destination = dlg.FileName;
+                SetBusy(true);
+                SetStatus("正在打包当前日志，请稍候……", Muted);
+                LogExportResult result = null;
+                string error = null;
+                try { result = await Task.Run(delegate { return LocalLog.ExportToZip(destination); }); }
+                catch (Exception ex) { error = ex.Message; }
+                SetBusy(false);
+                if (error != null)
+                {
+                    SetStatus("导出日志失败：" + error, Bad);
+                    Program.Log("ui: log export failed: " + error);
+                    MessageBox.Show(this, "未能导出日志。\r\n\r\n" + error, "导出日志失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+                long kb = (result.ArchiveBytes + 1023) / 1024;
+                Program.Log("ui: log export success; files=" + result.FileCount.ToString() + "; bytes=" + result.ArchiveBytes.ToString() + "; destination=" + result.ArchivePath);
+                SetStatus("已导出 " + result.FileCount + " 个日志文件（约 " + kb + " KB）到：" + result.ArchivePath, Good);
+                string msg = "已导出 " + result.FileCount + " 个日志文件（约 " + kb + " KB）。\r\n\r\n保存位置：" + result.ArchivePath + "\r\n\r\nZIP 只包含当前日志目录中的本地日志及导出说明，不含账号、密码、凭据或设置文件，不会自动上传。";
+                MessageBox.Show(this, msg, "日志导出成功", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
         }
 
@@ -336,6 +577,11 @@ namespace CampusNetAutoLogin
             _numLogDays.Enabled = !busy;
             _numLogMaxMB.Enabled = !busy;
             _btnLogs.Enabled = !busy;
+            _txtLogDir.Enabled = !busy;
+            _btnBrowseLogs.Enabled = !busy;
+            _btnDefaultLogs.Enabled = !busy;
+            _btnApplyLogs.Enabled = !busy && _settings != null;
+            _btnExportLogs.Enabled = !busy;
             _btnStop.Enabled = !busy;
             _btnClose.Enabled = !busy;
             _btnDiscover.Enabled = !busy;
@@ -352,6 +598,7 @@ namespace CampusNetAutoLogin
             bool hasChoice = _cbService.SelectedItem is ProviderOption;
             _cbService.Enabled = _cbService.Items.Count > 0;
             _btnDiscover.Enabled = true;
+            _btnApplyLogs.Enabled = _settings != null;
             _btnSave.Enabled = hasChoice;
             _btnSave.BackColor = hasChoice ? Primary : PrimaryDisabled;
         }
@@ -456,6 +703,13 @@ namespace CampusNetAutoLogin
                 SetStatus("请先点击“读取可用运营商”，然后选择你的运营商。", Bad);
                 return;
             }
+            string logDirectory, logDirError;
+            if (!LocalLog.TryNormalizeDirectory(_txtLogDir.Text, out logDirectory, out logDirError))
+            {
+                SetStatus("日志目录不可用：" + logDirError, Bad);
+                return;
+            }
+            SetLogDirectoryText(logDirectory);
             LoginFlow prepared = _flow;
             bool needPrepare = prepared == null;
             SetBusy(true);
@@ -515,10 +769,11 @@ namespace CampusNetAutoLogin
                 fresh.ServiceName = chosen.Name;
                 fresh.LogRetentionDays = (int)_numLogDays.Value;
                 fresh.LogMaxTotalMB = (int)_numLogMaxMB.Value;
+                fresh.LogDirectory = logDirectory;
                 ConfigStore.SaveSettings(fresh);
                 _settings = fresh;
-                LocalLog.Configure(fresh.LogRetentionDays, fresh.LogMaxTotalMB);
-                Program.Log("ui: local log policy keepDays=" + fresh.LogRetentionDays + "; maxMB=" + fresh.LogMaxTotalMB);
+                LocalLog.Configure(fresh.LogRetentionDays, fresh.LogMaxTotalMB, fresh.LogDirectory);
+                Program.Log("ui: local log settings keepDays=" + fresh.LogRetentionDays + "; maxMB=" + fresh.LogMaxTotalMB + "; dir=" + LocalLog.DirectoryPath);
             }
             catch (Exception ex) { saveError = ex.Message; }
             if (saveError != null)
@@ -553,6 +808,7 @@ namespace CampusNetAutoLogin
                 Program.Log("ui: daemon start/stop warning: " + daemonWarning);
             }
             SetBusy(false);
+            RefreshLogInfo();
 
             string msg = "设置已保存，登录测试成功。\r\n\r\n运营商：" + chosen.Name + " (" + chosen.Value + ")\r\n开机自启：" + (_chkAutoStart.Checked ? "已启用" : "未启用")
                 + "\r\n日志目录：" + LocalLog.DirectoryPath
