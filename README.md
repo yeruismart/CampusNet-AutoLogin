@@ -1,4 +1,4 @@
-# CampusNet AutoLogin v1.4.0
+# CampusNet AutoLogin v1.5.0
 
 面向**成都信息工程大学校园网当前锐捷 ePortal + CAS 认证页**的 Windows 后台自动认证工具。一个 EXE 完成首次设置，保存账号密码和运营商后，登录 Windows 时静默恢复认证，掉线时自动重连。
 
@@ -8,7 +8,7 @@
 
 - **单文件 EXE，首次打开就是设置向导**：填写校园网账号和密码，读取门户当前实际提供的运营商列表，选中自己的运营商后保存。
 - **保存前测试登录**：点击“保存并登录”后真实提交所选运营商并验证联网，成功才保存本机设置。
-- **开机自动认证**：首次设置默认勾选“登录 Windows 后自动启动”，在当前用户 Startup 文件夹创建带 `--daemon` 的快捷方式，在后台静默运行。不需要管理员权限，不是系统服务。
+- **开机自动认证（三保险）**：首次设置默认勾选“登录 Windows 后自动启动”。v1.5 同时注册 **当前用户登录计划任务 `\CampusNetAutoLogin`**（主入口，`Schedule.Service` COM 直接注册，不用 PowerShell/cmd/schtasks 外壳；LogonTrigger 当前用户 SID、`Delay=PT0S` 零延迟、InteractiveToken/LeastPrivilege、`MultipleInstances=IgnoreNew`、电池不限制、`StartWhenAvailable=true`、`ExecutionTimeLimit=PT0S`，动作直接运行 `"EXE" --daemon --autostart=task`），并写入 `HKCU\...\Run`（`--autostart=run`）和 Startup 快捷方式（`--autostart=shortcut`）作备援。守护启动后按 `settings.json` 的 `autoStart` 自愈缺失/失效入口；尊重禁用状态（`Task.Enabled=false`、`LogonTrigger.Enabled=false` 或 `StartupApproved` 禁用都会被守护自愈跳过，绝不覆盖；设置里重新显式启用才会重新启用并清除自有禁用标记）。重复实例靠互斥量去重并写审计日志，后台静默运行，不需要管理员权限，不是系统服务。
 - **掉线自动重连**：守护每 30 秒做一次小流量连通性检查；确认离线时用已保存的运营商重新登录，再确认公网恢复。
 - **低占用**：单个无窗口 .NET Framework 进程，空闲时主要休眠；不用浏览器或 PowerShell 循环。
 - **应用图标（v1.4）**：WorkBuddy ImageGen 生成的蓝色圆角盾牌图标（Wi‑Fi、闭锁与循环箭头）已嵌入 EXE，并显示在设置窗口标题栏；内含 16–256 px 九档尺寸，不增加后台进程或联网行为。
@@ -37,7 +37,7 @@
 - **导出日志**：点“导出日志…”选择保存位置和 ZIP 文件名。ZIP 只打包当前实际日志目录中的 `campusnet-*.log` 和一个 `export-info.txt` 导出说明（版本、导出时间、目录、保留策略、文件清单），不含账号、密码、DPAPI 凭据、Cookie、ticket 或 `settings.json`。导出只写本机你选择的文件，不会上传或改变日志设置。
 - **只改日志目录/保留期**：用“应用日志设置”即可；输入路径不可用时会提示原因，不会保存无效路径。新目录从应用后开始写入，旧目录已有日志不会被移动或删除。
 - **停止本次登录期间的自动重连**：设置窗口点“停止后台服务”。若仍启用开机自启，下次登录 Windows 会再次启动。
-- **卸载**：先打开设置取消勾选开机自启并保存（或停止服务后手动删除 Startup 里的 `CampusNetAutoLogin.lnk`），结束 `CampusNetAutoLogin.exe`，然后删除 EXE 所在文件夹里本程序的 EXE、`logs`、凭据和设置文件，以及 `%LOCALAPPDATA%\CampusNetAutoLogin` 数据目录（如使用 v1.0 旧数据则在其旧目录）。
+- **卸载**：先打开设置取消勾选开机自启并保存（程序会按“先删除并回读确认、再清自有禁用标记”的顺序删除计划任务 `\CampusNetAutoLogin`、`HKCU` Run 值与 Startup 里的 `CampusNetAutoLogin.lnk`；某项删除失败会保留其原禁用标记并汇总报错，也可在任务管理器/任务计划程序手动确认清理），结束 `CampusNetAutoLogin.exe`，然后删除 EXE 所在文件夹里本程序的 EXE、`logs`、凭据和设置文件，以及 `%LOCALAPPDATA%\CampusNetAutoLogin` 数据目录（如使用 v1.0 旧数据则在其旧目录）。
 
 ### 关于无参数启动
 
@@ -81,7 +81,7 @@
 - **会不会影响自启**：SmartScreen 不会改动设置或自启快捷方式，但若它拦截了 EXE 的启动，后台守护就无法运行。因此不能保证未签名文件在所有机器上都能完全不受拦截地自启。本机 v1.2 的 Startup 快捷方式已明确设为 `--daemon`、窗口样式最小化。
 - **如何消除**：可靠方式是给 EXE 做受信任的 Authenticode 代码签名并建立声誉（公开受信任的代码签名证书通常需要向 CA 验证身份，EV 证书更利于 SmartScreen 声誉；新证书的声誉需要时间积累）。自签名证书只适合本机开发测试，不能当作对所有机器都有效的 SmartScreen 解决方案。应用本身未附带签名私钥或证书。
 - 如确认 EXE 来自可信来源且校验值相符，可在提示中点“更多信息 → 仍要运行”；不要关闭 SmartScreen 或添加宽泛的 Defender 排除。也可把构建产物提交 Microsoft 误报分析，但不保证立即消除提示。
-- 本版产物 219,136 字节，SHA-256 `a00405c5f43750bca3f7786217dfebcb81426e094ab7c4b426adead1c4d79177`。加入图标不会改变 EXE 的未签名状态或 SmartScreen 声誉。
+- v1.4.0 图标版产物为 219,136 字节，SHA-256 `a00405c5f43750bca3f7786217dfebcb81426e094ab7c4b426adead1c4d79177`（v1.5.0 自启可靠性增强后产物大小与哈希见“构建与测试”一节）。加入图标不会改变 EXE 的未签名状态或 SmartScreen 声誉。
 
 ## 实测结果
 
@@ -91,6 +91,7 @@
 - `--self-test` 隔离自测通过（v1.3.0：`PASS v1.3.0 selftest done`）：日志保留/轮转清理、自定义绝对目录规范化与持久化、拒绝相对路径或普通文件、实际写入自定义目录、ZIP 加入当前日志但绝不含凭据/设置/明文密码，以及 DPAPI/AES/运营商解析。
 - v1.3.0 另用隔离 CLI 实测 `--export-logs` 生成 670 字节 ZIP（仅 `export-info.txt` 与 1 个日志，日志自身追加导出成功记录）。本机已于 22:12 从 v1.2.0 升级并启动 v1.3.0（pid 27988，`startup: internet already online`，无主窗口，工作集约 35.6 MiB、私有内存约 25.6 MiB）。对生产日志实际运行 `--export-logs` 成功（退出码 0，2238 字节 ZIP，仅 `export-info.txt`、当天日志和 `campusnet-legacy.log`，无凭据/设置；日志追加 `export: success`）。设置窗口用离屏 GUI 预览检查，v1.3 新日志目录行、四个按钮与底部控件完整可见；实际受控下线自动重登验证沿用 v1.2.0（v1.3 未改认证流程）。未用真实账号测试移动、联通；本机未执行真实重启，自启快捷方式已核对目标与 `--daemon` 参数。
 - v1.4.0 图标验收：WorkBuddy ImageGen 母版的九档 ICO（16/20/24/32/40/48/64/128/256 px）逐帧确认 RGBA 与透明通道可用；隔离 `--self-test` 输出 `PASS v1.4.0 selftest done`；`ExtractAssociatedIcon` 从新 EXE 实际提取出 32×32 图标，深色/浅色背景、16–128 px 预览与两种离屏设置窗口（606×725）的标题栏图标均已目视检查。本机于 23:01 从 v1.3.0 升级并启动 v1.4.0（pid 21568；`startup: internet already online`；无窗口；工作集约 33.4 MiB，私有内存约 24.0 MiB）。v1.4.0 只更改图标资源、标题栏图标显示和版本号，没有修改认证/日志逻辑，未重新做受控下线测试。
+- v1.5.0 开机自启可靠性修复（2027-01-01，WorkBuddy 实现、DSH 审查并要求修复、独立实装验收）：从 v1.4.0 升级到 v1.5.0，生产 SHA-256 `23d84f998910e1642b71886eb7722deba781cf70e6fcd13278410ba728f38314`，253,952 字节、FileVersion 1.5.0.0。DSH 在正常用户完整性下独立运行全新隔离自测得到 `PASS v1.5.0 selftest done`、退出码 0，前后真实启动项/任务无变化、零残留。真实升级首启由计划任务来源启动（`source=task pid=29052 ... mutex=acquired`）：发现 `task=missing run=missing shortcut=invalid(args mismatch)` 后自动补齐 `CampusNetAutoLogin` 登录任务、HKCU Run 与 Startup 快捷方式，最终三项 `enabled`。\CampusNetAutoLogin 的 XML/COM 读回确认登录触发器启用、当前用户 InteractiveToken/LeastPrivilege、直接执行 EXE `--daemon --autostart=task`、IgnoreNew、电池不限制、StartWhenAvailable、ExecutionTimeLimit=PT0S。实际按需运行最终任务：重复实例 `pid=29928 ... source=task ... mutex=busy duplicate=true` 退出 0；正式守护 `pid=29148` 启动并记录 `state task=enabled run=enabled shortcut=enabled`、heal 三项 `ok`、`internet already online`，无窗口、只保留一个常驻进程。16:40:19 通过门户接口真实下线后，16:40:45 守护发现离线，16:40:47 记录 `login success: 电信 (ctcc) + internet verified`，16:40:48 独立微软 HTTP 探测确认恢复（距下线调用约 28.5 秒，包含轮询等待），守护仍是 pid 29148，Working Set 约 22 MiB、Private Memory 约 26 MiB。**尚未做真实重启/重新登录**：已验证正式任务的注册内容、同令牌按需启动和完整重连，但“新登录会话自动触发”仍以下一次用户重启/登录的日志为准，不能把按需运行当成真实重启。
 
 日志示例（实际输出，pid/时间会不同）：
 
@@ -132,11 +133,11 @@ Get-ChildItem -LiteralPath $logs -Filter "campusnet-$day*.log" |
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-产物：`dist\CampusNetAutoLogin.exe`，脚本输出字节数和 SHA-256。本版构建为 **219,136 字节**，SHA-256 `a00405c5f43750bca3f7786217dfebcb81426e094ab7c4b426adead1c4d79177`。`build.ps1` 会从 `assets\app.ico` 嵌入图标；编译仍不依赖外部包。若要重新导出 ICO，可用 `python tools/make_icon.py`（仅维护图标时需要 Pillow 10+，本机用 Pillow 12.3 测试）。
+产物：`dist\CampusNetAutoLogin.exe`，脚本输出字节数和 SHA-256。本机 v1.5.0 构建为 **253,952 字节**，SHA-256 `23d84f998910e1642b71886eb7722deba781cf70e6fcd13278410ba728f38314`（未签名程序每次编译嵌入的 MVID 不同，重编译哈希会变化）。`build.ps1` 会从 `assets\app.ico` 嵌入图标；编译仍不依赖外部包。若要重新导出 ICO，可用 `python tools/make_icon.py`（仅维护图标时需要 Pillow 10+，本机用 Pillow 12.3 测试）。
 
 隐藏维护/测试入口（不需要日常使用）：
 
-- `--self-test --data-dir <一个路径名含 CampusNetSelfTest 的全新目录>`：隔离验证 DPAPI 凭据、AES、设置、本地日志保留/容量清理、自定义日志目录与 ZIP 导出及运营商列表解析，不访问真实门户；输出 `selftest-result.txt`。请在独立目录用新 EXE 运行，测试会在 EXE 旁创建测试日志。
+- `--self-test --data-dir <一个路径名含 CampusNetSelfTest 的全新目录>`：隔离验证 DPAPI 凭据、AES、设置（含 `autoStart`）、本地日志保留/容量清理、自定义日志目录与 ZIP 导出及运营商列表解析，不访问真实门户；自启部分使用隔离 `HKCU\Software\CampusNetAutoLoginSelfTest_<guid>` 键树、临时目录 `SelfTest` lnk 和唯一临时任务 `\CampusNetAutoLoginSelfTest_<guid>`（只做注册/读回/禁用识别/显式重开/删除与残留断言，**绝不运行该临时任务**），结束后核验全部清理；绝不触碰真实 `\CampusNetAutoLogin` 任务、真实 Run 键或真实 Startup lnk。输出 `selftest-result.txt`。请在独立目录用新 EXE 运行，测试会在 EXE 旁创建测试日志。
 - `--export-logs <目标ZIP路径>`：按当前设置导出本机日志 ZIP（不打开界面、不上传）；目标父目录不存在会自动创建，完成后在日志写成功记录。
 - `--ui-preview <png> [--ui-preview-options] --data-dir <全新目录>`：离屏渲染设置窗体的空状态/已发现运营商状态。
 - `--probe`、`--login-once <ctcc|cmcc|unicom>`：针对真实门户的维护诊断；可能影响现有在线会话，普通用户不要运行。

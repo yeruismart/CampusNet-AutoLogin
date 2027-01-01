@@ -339,7 +339,7 @@ namespace CampusNetAutoLogin
                 _cbService.Items.Add(option);
                 _cbService.SelectedIndex = 0;
                 _btnDiscover.Text = "重新读取运营商";
-                _chkAutoStart.Checked = StartupManager.IsEnabled();
+                _chkAutoStart.Checked = StartupManager.ComputeInitialAutoStartCheck(saved != null ? saved.AutoStart : null, StartupManager.GetStatus());
                 if (saved == null)
                     SetStatus("已载入 v1.0 的账号与密码（密码已隐藏）。旧版固定使用电信（ctcc）；你可以点击“重新读取运营商”切换，然后保存并登录。", Muted);
                 else
@@ -451,6 +451,7 @@ namespace CampusNetAutoLogin
                 var fresh = new AppSettings();
                 fresh.Service = _settings.Service;
                 fresh.ServiceName = _settings.ServiceName;
+                fresh.AutoStart = _settings.AutoStart;
                 fresh.LogRetentionDays = days;
                 fresh.LogMaxTotalMB = maxMB;
                 fresh.LogDirectory = normalized;
@@ -767,6 +768,7 @@ namespace CampusNetAutoLogin
                 var fresh = new AppSettings();
                 fresh.Service = chosen.Value;
                 fresh.ServiceName = chosen.Name;
+                fresh.AutoStart = _chkAutoStart.Checked;
                 fresh.LogRetentionDays = (int)_numLogDays.Value;
                 fresh.LogMaxTotalMB = (int)_numLogMaxMB.Value;
                 fresh.LogDirectory = logDirectory;
@@ -787,7 +789,12 @@ namespace CampusNetAutoLogin
             string warning = null;
             try
             {
-                if (_chkAutoStart.Checked) StartupManager.Enable();
+                if (_chkAutoStart.Checked)
+                {
+                    StartupEnableResult startupResult = StartupManager.Enable();
+                    if (!string.IsNullOrEmpty(startupResult.WarningText))
+                        warning = "开机自启未完全成功：" + startupResult.WarningText;
+                }
                 else StartupManager.Disable();
             }
             catch (Exception ex)
